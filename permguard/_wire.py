@@ -103,7 +103,9 @@ def request_to_proto(request: EvaluateRequest) -> pdp_pb2.EvaluateRequest:
     return pdp_pb2.EvaluateRequest(
         zone=request.zone,
         ledger=request.ledger,
-        profile=request.profile or '',
+        # A set profile or nonce is sent even when empty, as over HTTP: the plane refuses an empty one
+        # rather than take it for none (BUG-0355).
+        profile=request.profile,
         subject=_entity_to_proto(request.subject),
         resource=_entity_to_proto(request.resource),
         action=_action_to_proto(request.action),
@@ -113,7 +115,7 @@ def request_to_proto(request: EvaluateRequest) -> pdp_pb2.EvaluateRequest:
         evaluations_semantic=semantic,
         request_id=request.request_id or '',
         partition_inputs=_inputs_to_proto(request.partition_inputs),
-        request_nonce=request.request_nonce or '',
+        request_nonce=request.request_nonce,
     )
 
 
@@ -251,7 +253,7 @@ def _evaluation_to_proto(evaluation: Evaluation) -> pdp_pb2.Evaluation:
         resource=_entity_to_proto(evaluation.resource),
         action=_action_to_proto(evaluation.action),
         context=_struct_to_proto(evaluation.context),
-        request_id=evaluation.request_id or '',
+        request_id=evaluation.request_id,
     )
     if evaluation.partition_inputs is not None:
         result.partition_inputs.CopyFrom(pdp_pb2.PartitionInputs(inputs=_inputs_to_proto(evaluation.partition_inputs)))

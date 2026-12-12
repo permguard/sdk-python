@@ -66,6 +66,11 @@ def test_against_a_real_data_plane(variable: str) -> None:
         signed = _ask('alice')
         signed.request_nonce = 'ZTJlLW5vbmNlLTE2LWJ5dGVz'
         assert _refusal_code(lambda: client.evaluate(signed)) == 'unauthenticated'
+        # An empty nonce is a nonce too, on both transports: the plane refuses it as it refuses any,
+        # never answering it unsigned (BUG-0355).
+        empty = _ask('alice')
+        empty.request_nonce = ''
+        assert _refusal_code(lambda: client.evaluate(empty)) == 'unauthenticated'
 
         configuration = client.get_configuration()
         assert configuration.version and configuration.stage
