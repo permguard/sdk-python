@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import errno
 import http.client
 import json
 import socket
@@ -95,6 +94,9 @@ class HTTPTransport:
                 self._connection.request(method, path, body=body, headers=headers)
                 response = self._connection.getresponse()
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) <= MAX_RESPONSE_BYTES and response.length:
+                    # The connection closed before the length the answer announced.
+                    raise http.client.IncompleteRead(raw, response.length)
             except (OSError, http.client.HTTPException) as error:
                 self._connection.close()
                 self._connection = None
@@ -115,23 +117,16 @@ class HTTPTransport:
         return decoded
 
 
-# The errors that say the data plane was not reached: refused, reset, closed before it answered, a
-# host or network that cannot be reached, a name that does not resolve.
-_UNREACHABLE_ERRNOS = frozenset(
-    getattr(errno, name) for name in ('EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ENETDOWN') if hasattr(errno, name)
-)
-
-
 def _client_failure(error: Exception, timeout: float) -> Exception:
-    """A call that failed in the client, said as over gRPC and in every Permguard SDK (BUG-0284)."""
+    """A call that failed in the client, said as over gRPC and in every Permguard SDK (BUG-0284).
+
+    Anything but a timeout is an answer the data plane never gave: a refused, reset or closed
+    connection, an answer cut short, a host or network that cannot be reached, a name that does not
+    resolve, a TLS handshake that fails.
+    """
     if isinstance(error, socket.timeout):
         return Refusal(Refusal.UNAVAILABLE, Refusal.TIMEOUT, f'the data plane did not answer within {timeout}s')
-    if (
-        isinstance(error, (ConnectionError, socket.gaierror, http.client.RemoteDisconnected))
-        or getattr(error, 'errno', None) in _UNREACHABLE_ERRNOS
-    ):
-        return Refusal(Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'the data plane could not be reached: {error}')
-    return RuntimeError(f'call Permguard HTTP endpoint: {error}')
+    return Refusal(Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'the data plane could not be reached: {error}')
 
 
 def _refusal(status: int, raw: bytes) -> Refusal:

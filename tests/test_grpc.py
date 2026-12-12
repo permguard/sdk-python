@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import socket
+import threading
 import time
 from concurrent import futures
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import grpc
 import pytest
@@ -167,6 +168,69 @@ def test_a_timeout_and_an_unreachable_plane_are_the_same_refusal_on_both_transpo
                     assert time.monotonic() - started < 3, 'bounded by the timeout'
     finally:
         silent.close()
+
+
+def _misbehaving(serve: Callable[[socket.socket], None]) -> socket.socket:
+    """A loopback listener that hands every connection it accepts to `serve`, until closed."""
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(16)
+
+    def accept() -> None:
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(connection,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    return listener
+
+
+def _port(listener: socket.socket) -> int:
+    return int(listener.getsockname()[1])
+
+
+def _answer_and_close(answer: bytes) -> Callable[[socket.socket], None]:
+    def serve(connection: socket.socket) -> None:
+        with connection:
+            try:
+                connection.settimeout(5)
+                connection.recv(4096)
+                connection.sendall(answer)
+            except OSError:
+                pass  # The client may hang up first.
+
+    return serve
+
+
+def test_a_peer_that_closes_or_speaks_no_tls_is_the_same_refusal_on_both_transports() -> None:
+    """BUG-0284: a peer that accepts and closes, cuts its answer short, or speaks plaintext to a TLS
+    call never answers: the same refusal as a data plane that cannot be reached, on both transports."""
+    closing = _misbehaving(lambda connection: connection.close())
+    plaintext = _misbehaving(
+        _answer_and_close(b'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+    )
+    cut = _misbehaving(
+        _answer_and_close(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"deci')
+    )
+    try:
+        for endpoint in (
+            f'http://127.0.0.1:{_port(closing)}',
+            f'grpc://127.0.0.1:{_port(closing)}',
+            f'https://127.0.0.1:{_port(plaintext)}',
+            f'grpcs://127.0.0.1:{_port(plaintext)}',
+            f'http://127.0.0.1:{_port(cut)}',
+        ):
+            with Client(endpoint, timeout=5) as client:
+                with pytest.raises(Refusal) as caught:
+                    client.evaluate(EvaluateRequest(zone='acme', ledger='documents'))
+                refusal = caught.value
+                assert (endpoint, refusal.error_class, refusal.code) == (endpoint, 'unavailable', 'unreachable')
+    finally:
+        for listener in (closing, plaintext, cut):
+            listener.close()
 
 
 def test_grpc_conflict_fallback_matches_shared_contract() -> None:

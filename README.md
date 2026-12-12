@@ -92,6 +92,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 A deny is not an exception: it is a successful response whose `decision` is `False`.
 Validation, authorization, availability and server failures raise `permguard.Refusal`, with their stable `error_class` and `code`.
 A data plane that does not answer in time raises class `unavailable` and code `timeout`, one that cannot be reached class `unavailable` and code `unreachable`, the same on HTTP and gRPC.
+Cannot be reached means it never answered: a refused, reset or closed connection, an answer cut short, a name that does not resolve, or a TLS handshake that fails.
 A `context` or properties that are not a JSON object raise before the call with class `validation` and code `payload_malformed`.
 
 Each decision's `context.evidence` says how the plane recorded it: its `mode`, its `status` and, once recorded, its `record_id` and `position`.
