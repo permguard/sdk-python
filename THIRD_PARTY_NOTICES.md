@@ -16,12 +16,15 @@ covers what is distributed, and a test harness is not.
 
 ## Packages
 
-3 packages.
+6 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
-| `grpcio` | 1.85.3 | Apache-2.0 | https://grpc.io |
+| `cffi` | 2.1.1 | MIT-0 | https://cffi.readthedocs.io/en/latest/whatsnew.html |
+| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography |
+| `grpcio` | 1.86.1 | Apache-2.0 | https://grpc.io |
 | `protobuf` | 6.33.6 | 3-Clause BSD License | https://developers.google.com/protocol-buffers/ |
+| `pycparser` | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
 | `typing_extensions` | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 
 ## Packages without a declared licence

@@ -68,7 +68,7 @@ except Refusal as refusal:
 print("permitted:", response.decision)
 ```
 
-The same program is in [examples/cmd](examples/cmd/check.py); set `PERMGUARD_PDP_URL` to point it at another data plane.
+The same program is in [examples/cmd](examples/cmd/check.py); set `PERMGUARD_PDP_URL` to point it at another data plane, and `PERMGUARD_DATA_PLANE` to its identifier to ask with the credential the environment names (see Credentials).
 
 A request that names no `profile` is decided by the ledger's `default` profile: the manifest `permguard init` writes declares it, with one partition, `cedar`.
 A ledger whose manifest declares other profiles is asked with the profile's name, and its partition inputs are keyed by that profile's partitions.
@@ -171,46 +171,94 @@ Each evaluation inherits what it does not set from the request.
 | `grpcs://` | `permguard.data.v1.PolicyDecisionPoint` on TLS |
 
 ```python
-with Client(
-    "https://pdp.example.com",
-    timeout=5.0,
-    headers={"authorization": f"Bearer {token}"},
-) as client:
+with Client("https://pdp.example.com", timeout=5.0, ca_file="/etc/acme/ca.pem") as client:
     configuration = client.get_configuration()
 ```
 
-| Keyword            | Sets                                                |
-| ------------------ | --------------------------------------------------- |
-| `timeout`          | the timeout of every call, in seconds, 5 by default |
-| `headers`          | static headers, also sent as gRPC metadata          |
-| `tls_context`      | the `ssl.SSLContext` for `https://`                 |
-| `grpc_credentials` | the `grpc.ChannelCredentials` for `grpcs://`        |
+| Keyword       | Sets                                                                               |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `resource`    | the Data Plane's identifier, the destination of every token, see Credentials       |
+| `credentials` | what the client proves who it is with, see Credentials                             |
+| `timeout`     | the timeout of every call, in seconds, 5 by default                                |
+| `headers`     | static headers, also sent as gRPC metadata; never `authorization` or `dpop`        |
+| `ca_file`     | the authorities a server's certificate is checked against, the system's by default |
 
 Every call also takes its own `timeout`.
 `get_configuration` reads the data plane's discovery document.
 The client reuses its HTTP connection or gRPC channel: use it as a context manager, or call `close()`.
+A server is trusted by its DNS name, under `ca_file` or the system's authorities.
 
 ## Credentials
 
-In production a data plane admits a call only with an access token of its cluster's Authority Plane, issued to a service account whose scopes include `decision.evaluate` on that data plane.
-Obtain one with the account's access key and secret key, then send it on every call as `authorization: Bearer <token>`, with the header option above.
+A data plane in production admits a call only with an access token of its partition's Authority Plane, for that data plane, whose `authorization_details` give `decision.evaluate` on the ledger's zone.
+The SDK reads a credential, gets the token for the data plane you name itself, renews it when a third of its lifetime is left, and proves on every call that it holds the token's key.
 
-```sh
-curl -s -u "$PERMGUARD_ACCESS_KEY:$PERMGUARD_SECRET_KEY" \
-  -d grant_type=client_credentials \
-  https://permguard.example:8443/authority/v1/token | jq -r .access_token
+```python
+from permguard import Client, Credentials
+
+with Client(
+    "grpcs://dp-01.billing.acme.internal:7443",
+    resource="permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    credentials=Credentials.from_env(),
+) as client:
+    response = client.evaluate(request)
 ```
 
-A token lasts an hour unless asked shorter: obtain another before it expires.
-The development configurations Permguard ships grant `decision.evaluate` to everybody, so the quick start needs no token.
-See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane) for service accounts, their scopes and keys.
+`resource` is the data plane's identifier: the SDK asks every token for it and never takes it from what the server says.
+`Credentials.from_env()` takes the one credential the environment names, and refuses none or more than one:
+
+| Credential  | Environment                                          | The token                                                          |
+| ----------- | ---------------------------------------------------- | ------------------------------------------------------------------ |
+| Access key  | `PERMGUARD_SECRET_KEY_FILE`                          | a bearer, toward a TLS listener only                               |
+| Certificate | `PERMGUARD_TLS_CERT_FILE`, `PERMGUARD_TLS_KEY_FILE`  | bound to the certificate's key                                     |
+| SPIFFE      | `SPIFFE_ENDPOINT_SOCKET`                             | bound to the X.509-SVID's key, the one SVID the Workload API gives |
+
+Each also needs `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane, where the SDK reads which Authority Plane to ask and the issuer its tokens carry, at start and every five minutes.
+The same credentials are built in code with `Credentials.from_access_key_file(path)`, `Credentials.from_files(cert=..., key=...)` and `Credentials.from_spiffe(socket, spiffe_id=...)`, each with an optional `platform_endpoint`.
+
+The access key file is the one `permguard authority keys create` writes, an `access_key:` line and a `secret_key:` line.
+It and a certificate's private key are read only when their owner alone may read them (`chmod 600`), or when root owns them and its group may only read them, as an orchestrator mounts a secret.
+Files are read again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
+
+A certificate or an SVID is always offered on the wire, and the token takes the profile of the listener, learnt from the handshake:
+
+| Listener                                | Token                     | Sent as                                                           |
+| --------------------------------------- | ------------------------- | ----------------------------------------------------------------- |
+| TLS                                     | `cnf.jkt`, `DPoP`         | `Authorization: DPoP <token>` and a `DPoP` proof of each request  |
+| mTLS: it asks for a client certificate  | `cnf.x5t#S256`, `Bearer`  | `Authorization: Bearer <token>`, beside the same certificate      |
+
+An access key reaches TLS listeners only, with a bearer token, unless its Authority Plane binds every token: then the SDK binds it to a key of its own, kept in memory.
+Toward an mTLS listener it is refused with `tls_client_certificate_required`.
+A data plane that asks for a DPoP nonce gets the request signed again with it, once, on the same connection.
+
+`Credentials.from_token(token)` sends a token you got elsewhere as it is, never renewed: a bearer, so an access key's token only, toward a TLS listener.
+A credential is presented over TLS only: `https://` or `grpcs://`.
+The development configurations Permguard ships grant `decision.evaluate` to everybody, so the quick start needs none.
+
+## Identifiers, references and selectors
+
+`permguard.Identifier`, `Prefix`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, the resources of a Control or Data Plane in the resource profile `native`:
+
+```python
+from permguard import Reference, Selector, Resource
+
+ledger = Reference.parse(
+    "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release"
+)
+zone = Selector.parse("plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*")
+zone.covers(Resource("data", "application", "0198f2aa-0000-7000-8000-000000000010"))  # True
+```
+
+Any other spelling, another profile, none where a zone follows, or `profile/*`, raises `Refusal` with class `validation` and code `invalid_argument`, or `invalid_selector` for a selector: never normalised, never read as `native`.
+The tests read Permguard's shared vectors, [contracts/vectors](contracts/vectors).
 
 ## Compatibility
 
 This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor release.
 
-The contract this release carries is the `pdp.proto` of Permguard `v0.1.34`, the tag [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names: CI fails when the copy in `proto/` differs from it, and runs the tests against a data plane of that release over HTTP and gRPC.
+The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the next release, a commit: its `pdp.proto` and its shared vectors of identifiers and selectors.
+CI fails when a copy here differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, with and without a credential.
 It covers the decision interface: a request may ask for a signed response with `request_nonce`, and the answer carries the plane's `attestation` and each decision's `context.evidence`; the discovery document carries the version, lifecycle, limits and response signing.
 The temporal interface, `permguard.api.pdp.temporal.v1alpha1`, is not covered by this SDK.
 
@@ -223,8 +271,9 @@ hatch -e lint run all
 hatch build
 ```
 
-`proto/permguard/data/v1/pdp.proto` is the canonical contract of the Permguard release `PERMGUARD_CONTRACT` names; `bash scripts/check-contract.sh proto/permguard/data/v1/pdp.proto` checks it, and the bindings are regenerated with grpcio-tools 1.70.0 whenever it changes.
-`bash scripts/e2e-server.sh` starts that release with a ledger the end-to-end tests ask (`E2E_HTTP=http://127.0.0.1:7443 E2E_GRPC=grpc://127.0.0.1:7443 python -m pytest -q e2e`); `E2E_PORT_OFFSET` moves its ports when another server holds them.
+`proto/permguard/data/v1/pdp.proto` and `contracts/vectors/` are copies of the Permguard `PERMGUARD_CONTRACT` names; `bash scripts/check-contract.sh` checks them, and the bindings are regenerated with grpcio-tools 1.70.0 whenever the proto changes.
+`bash scripts/e2e-server.sh` starts that Permguard with a ledger the end-to-end tests ask, a release downloaded, a commit from the binaries `E2E_PERMGUARD_BIN` names, and prints its directory.
+Then `E2E_DIR=<directory> E2E_HTTP=https://localhost:7443 E2E_GRPC=grpcs://localhost:7443 E2E_PLATFORM=https://localhost:11443 python -m pytest -q e2e`; `E2E_PORT_OFFSET` moves every port when another server holds them.
 
 A release tag publishes to PyPI.
 The package version is read from `permguard/__about__.py` and set from the release tag.
