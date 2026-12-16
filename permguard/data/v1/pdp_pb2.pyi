@@ -273,46 +273,6 @@ class ResponseSigning(_message.Message):
     clock_skew_seconds: int
     def __init__(self, state: _Optional[str] = ..., validity_seconds: _Optional[int] = ..., clock_skew_seconds: _Optional[int] = ...) -> None: ...
 
-class GetTemporalSignersRequest(_message.Message):
-    __slots__ = ("zone", "ledger", "from_seq", "until_seq")
-    ZONE_FIELD_NUMBER: _ClassVar[int]
-    LEDGER_FIELD_NUMBER: _ClassVar[int]
-    FROM_SEQ_FIELD_NUMBER: _ClassVar[int]
-    UNTIL_SEQ_FIELD_NUMBER: _ClassVar[int]
-    zone: str
-    ledger: str
-    from_seq: int
-    until_seq: int
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., from_seq: _Optional[int] = ..., until_seq: _Optional[int] = ...) -> None: ...
-
-class TemporalSignerSpan(_message.Message):
-    __slots__ = ("from_seq", "kid", "jwk")
-    FROM_SEQ_FIELD_NUMBER: _ClassVar[int]
-    KID_FIELD_NUMBER: _ClassVar[int]
-    JWK_FIELD_NUMBER: _ClassVar[int]
-    from_seq: int
-    kid: str
-    jwk: bytes
-    def __init__(self, from_seq: _Optional[int] = ..., kid: _Optional[str] = ..., jwk: _Optional[bytes] = ...) -> None: ...
-
-class GetTemporalSignersResponse(_message.Message):
-    __slots__ = ("producer_class", "producer", "instance", "durable_through", "signed_through", "acked_through", "spans")
-    PRODUCER_CLASS_FIELD_NUMBER: _ClassVar[int]
-    PRODUCER_FIELD_NUMBER: _ClassVar[int]
-    INSTANCE_FIELD_NUMBER: _ClassVar[int]
-    DURABLE_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    SIGNED_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    ACKED_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    SPANS_FIELD_NUMBER: _ClassVar[int]
-    producer_class: str
-    producer: str
-    instance: str
-    durable_through: int
-    signed_through: int
-    acked_through: int
-    spans: _containers.RepeatedCompositeFieldContainer[TemporalSignerSpan]
-    def __init__(self, producer_class: _Optional[str] = ..., producer: _Optional[str] = ..., instance: _Optional[str] = ..., durable_through: _Optional[int] = ..., signed_through: _Optional[int] = ..., acked_through: _Optional[int] = ..., spans: _Optional[_Iterable[_Union[TemporalSignerSpan, _Mapping]]] = ...) -> None: ...
-
 class EventStore(_message.Message):
     __slots__ = ("zone", "ledger", "profile")
     ZONE_FIELD_NUMBER: _ClassVar[int]

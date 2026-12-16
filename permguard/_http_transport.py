@@ -9,10 +9,13 @@ import socket
 import ssl
 import threading
 from http import HTTPStatus
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import ParseResult
 
+from permguard import _tls
+from permguard._tokens import Authorizer
 from permguard._wire import configuration_from_dict, request_to_dict, response_from_dict
+from permguard.credentials import Attested
 from permguard.errors import Refusal
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
@@ -20,6 +23,18 @@ EVALUATION_PATH = '/access/v1/evaluation'
 EVALUATIONS_PATH = '/access/v1/evaluations'
 CONFIGURATION_PATH = '/.well-known/permguard-pdp-v1-configuration'
 MAX_RESPONSE_BYTES = 16 << 20
+USE_DPOP_NONCE = 'use_dpop_nonce'
+
+
+class _Connection:
+    """One connection, what its handshake showed and told, and the nonce the replica it reaches
+    gave last: a nonce is kept per connection, never carried to another."""
+
+    def __init__(self, held: http.client.HTTPConnection, attested: Optional[Attested], listener: str) -> None:
+        self.held = held
+        self.attested = attested
+        self.listener = listener
+        self.nonce: Optional[str] = None
 
 
 class HTTPTransport:
@@ -28,7 +43,8 @@ class HTTPTransport:
         endpoint: ParseResult,
         timeout: float,
         headers: Mapping[str, str],
-        tls_context: Optional[ssl.SSLContext],
+        ca_file: Optional[str],
+        authorizer: Optional[Authorizer],
     ) -> None:
         if endpoint.path not in ('', '/') or endpoint.params or endpoint.query or endpoint.fragment:
             raise ValueError('HTTP Permguard endpoint must not contain a path, query, or fragment')
@@ -37,10 +53,12 @@ class HTTPTransport:
         self._scheme = endpoint.scheme.lower()
         self._host = endpoint.hostname
         self._port = endpoint.port
+        self._netloc = endpoint.netloc.lower()
         self._timeout = timeout
         self._headers = dict(headers)
-        self._tls_context = tls_context
-        self._connection: Optional[http.client.HTTPConnection] = None
+        self._ca_file = ca_file
+        self._authorizer = authorizer
+        self._connection: Optional[_Connection] = None
         self._lock = threading.Lock()
 
     def evaluate(self, request: EvaluateRequest, many: bool, timeout: Optional[float]) -> EvaluateResponse:
@@ -53,19 +71,34 @@ class HTTPTransport:
 
     def close(self) -> None:
         with self._lock:
-            if self._connection is not None:
-                self._connection.close()
-                self._connection = None
+            self._drop()
 
-    def _connect(self, timeout: float) -> http.client.HTTPConnection:
-        if self._scheme == 'https':
-            return http.client.HTTPSConnection(
-                self._host,
-                self._port,
-                timeout=timeout,
-                context=self._tls_context,
-            )
-        return http.client.HTTPConnection(self._host, self._port, timeout=timeout)
+    def _drop(self) -> None:
+        if self._connection is not None:
+            self._connection.held.close()
+            self._connection = None
+
+    def _connect(self, timeout: float) -> _Connection:
+        if self._scheme != 'https':
+            return _Connection(http.client.HTTPConnection(self._host, self._port, timeout=timeout), None, _tls.TLS)
+        attested = self._authorizer.attested() if self._authorizer is not None else None
+        showing = _tls.Showing() if self._authorizer is not None else None
+        identity = (attested.chain_pem, attested.key_pem) if attested is not None else None
+        held = http.client.HTTPSConnection(
+            self._host, self._port, timeout=timeout, context=_tls.context(self._ca_file, identity, showing)
+        )
+        try:
+            # The handshake first: it tells the listener's profile, which the token follows.
+            held.connect()
+        except ssl.SSLCertVerificationError:
+            held.close()
+            raise
+        except (OSError, ssl.SSLError):
+            held.close()
+            if showing is not None and showing.asked and attested is None:
+                raise _tls.certificate_asked(self._netloc) from None
+            raise
+        return _Connection(held, attested, showing.listener() if showing is not None else _tls.TLS)
 
     def _call(
         self,
@@ -75,39 +108,15 @@ class HTTPTransport:
         timeout: Optional[float],
     ) -> Dict[str, Any]:
         body = None if payload is None else json.dumps(payload, separators=(',', ':')).encode('utf-8')
-        headers = dict(self._headers)
-        headers['Accept'] = 'application/json'
-        if body is not None:
-            headers['Content-Type'] = 'application/json'
-
-        # Each call's own timeout, on a connection kept open too: `HTTPConnection.timeout` is read
-        # only when it connects, so the open socket is given it as well (BUG-0276).
         effective = timeout if timeout is not None else self._timeout
         with self._lock:
-            if self._connection is None:
-                self._connection = self._connect(effective)
-            else:
-                self._connection.timeout = effective
-                if self._connection.sock is not None:
-                    self._connection.sock.settimeout(effective)
-            try:
-                self._connection.request(method, path, body=body, headers=headers)
-                response = self._connection.getresponse()
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) <= MAX_RESPONSE_BYTES and response.length:
-                    # The connection closed before the length the answer announced.
-                    raise http.client.IncompleteRead(raw, response.length)
-            except (OSError, http.client.HTTPException) as error:
-                self._connection.close()
-                self._connection = None
-                raise _client_failure(error, effective) from error
-
+            status, raw = self._exchange(method, path, body, effective)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise RuntimeError(f'Permguard HTTP response exceeds {MAX_RESPONSE_BYTES} bytes')
         # The status first: an error body need not be JSON, a proxy's or the PDP's own `413`
         # (BUG-0282).
-        if response.status < HTTPStatus.OK or response.status >= HTTPStatus.MULTIPLE_CHOICES:
-            raise _refusal(response.status, raw)
+        if status < HTTPStatus.OK or status >= HTTPStatus.MULTIPLE_CHOICES:
+            raise _refusal(status, raw)
         try:
             decoded = json.loads(raw.decode('utf-8'))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -115,6 +124,76 @@ class HTTPTransport:
         if not isinstance(decoded, dict):
             raise RuntimeError('decode Permguard HTTP response: expected a JSON object')
         return decoded
+
+    def _exchange(self, method: str, path: str, body: Optional[bytes], timeout: float) -> Tuple[int, bytes]:
+        """One request, and once more on the same connection when the replica asks a nonce."""
+        try:
+            if self._connection is not None and self._authorizer is not None:
+                # A certificate replaced or an SVID rotated is shown on a new connection, with a new
+                # token: no connection shows a certificate its token does not name.
+                current = self._authorizer.attested()
+                shown = self._connection.attested
+                if current is not None and shown is not None and current.digest != shown.digest:
+                    self._drop()
+            if self._connection is None:
+                self._connection = self._connect(timeout)
+            else:
+                # Each call's own timeout, on a connection kept open too: `HTTPConnection.timeout`
+                # is read only when it connects, so the open socket is given it as well (BUG-0276).
+                self._connection.held.timeout = timeout
+                if self._connection.held.sock is not None:
+                    self._connection.held.sock.settimeout(timeout)
+            connection = self._connection
+            retried = False
+            while True:
+                headers = dict(self._headers)
+                headers['Accept'] = 'application/json'
+                if body is not None:
+                    headers['Content-Type'] = 'application/json'
+                proving = False
+                if self._authorizer is not None:
+                    url = f'https://{self._netloc}{path}'
+                    for name, value in self._authorizer.headers(
+                        connection.listener,
+                        connection.attested,
+                        method=method,
+                        url=url,
+                        nonce=connection.nonce,
+                        address=self._netloc,
+                    ):
+                        headers[name] = value
+                        proving |= name == 'DPoP'
+                connection.held.request(method, path, body=body, headers=headers)
+                response = connection.held.getresponse()
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) <= MAX_RESPONSE_BYTES and response.length:
+                    # The connection closed before the length the answer announced.
+                    raise http.client.IncompleteRead(raw, response.length)
+                given = response.getheader('DPoP-Nonce')
+                if proving and given:
+                    connection.nonce = given
+                if response.will_close:
+                    # The server closes it: a nonce, and a retry with it, never go to another.
+                    self._drop()
+                elif (
+                    proving
+                    and not retried
+                    and response.status == HTTPStatus.UNAUTHORIZED
+                    and given
+                    and USE_DPOP_NONCE in (response.getheader('WWW-Authenticate') or '')
+                ):
+                    # Signed again with the replica's nonce, once: a second refusal is the answer.
+                    retried = True
+                    continue
+                if response.status == HTTPStatus.UNAUTHORIZED and self._authorizer is not None:
+                    self._authorizer.refused()
+                return response.status, raw
+        except (OSError, http.client.HTTPException) as error:
+            self._drop()
+            raise _client_failure(error, timeout) from error
+        except Refusal:
+            self._drop()
+            raise
 
 
 def _client_failure(error: Exception, timeout: float) -> Exception:

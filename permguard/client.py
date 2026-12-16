@@ -3,30 +3,41 @@
 
 from __future__ import annotations
 
-import ssl
 from types import TracebackType
 from typing import Mapping, Optional, Type
 from urllib.parse import urlparse
 
-import grpc
-
+from permguard._files import usage
 from permguard._grpc_transport import GRPCTransport
 from permguard._http_transport import HTTPTransport
+from permguard._tokens import Authorizer
 from permguard._transport import Transport
+from permguard.credentials import Credentials
+from permguard.identifiers import Identifier
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
+
+#: What a credential carries, never a static header.
+_CREDENTIAL_HEADERS = ('authorization', 'dpop')
 
 
 class Client:
-    """A reusable client for the Permguard native PDP v1 interface."""
+    """A reusable client for the Permguard native PDP v1 interface of one Data Plane.
+
+    ``resource`` is the Data Plane's identifier, the destination every token is asked for: the SDK
+    never takes it from what the server says, and trusts the server by its DNS name. With
+    ``credentials`` the client gets its tokens itself, of the profile the listener's handshake tells,
+    and renews them before they expire.
+    """
 
     def __init__(
         self,
         endpoint: str,
         *,
+        resource: Optional[str] = None,
+        credentials: Optional[Credentials] = None,
         timeout: float = 5.0,
         headers: Optional[Mapping[str, str]] = None,
-        tls_context: Optional[ssl.SSLContext] = None,
-        grpc_credentials: Optional[grpc.ChannelCredentials] = None,
+        ca_file: Optional[str] = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError('timeout must be greater than zero')
@@ -37,10 +48,24 @@ class Client:
             raise ValueError('Permguard endpoint must not contain embedded credentials')
         scheme = parsed.scheme.lower()
         held_headers = dict(headers or {})
+        for name in held_headers:
+            if name.lower() in _CREDENTIAL_HEADERS:
+                raise usage(f'the {name} header is a credential: give it as credentials=Credentials.from_token(...)')
+        if resource is not None:
+            destination = Identifier.parse(resource)
+            if destination.kind != 'data-plane':
+                raise usage(f'{resource} is not a Data Plane: the decisions are asked of one')
+        authorizer: Optional[Authorizer] = None
+        if credentials is not None:
+            if scheme not in ('https', 'grpcs'):
+                raise usage('a credential is presented only over TLS: the endpoint is https:// or grpcs://')
+            if credentials._token is None and resource is None:
+                raise usage("a credential that gets its tokens asks them for the Data Plane's identifier: resource=")
+            authorizer = Authorizer(credentials, resource, ca_file, timeout)
         if scheme in ('http', 'https'):
-            self._transport: Transport = HTTPTransport(parsed, timeout, held_headers, tls_context)
+            self._transport: Transport = HTTPTransport(parsed, timeout, held_headers, ca_file, authorizer)
         elif scheme in ('grpc', 'grpcs'):
-            self._transport = GRPCTransport(parsed, held_headers, grpc_credentials)
+            self._transport = GRPCTransport(parsed, timeout, held_headers, ca_file, authorizer)
         else:
             raise ValueError(f'unsupported Permguard endpoint scheme {parsed.scheme!r}')
         self._timeout = timeout
