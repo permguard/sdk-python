@@ -157,12 +157,14 @@ class _Attestation:
         return self._held
 
 
-def _platform(endpoint: Optional[str], environ: Mapping[str, str]) -> str:
-    held = endpoint if endpoint is not None else environ.get(PLATFORM_ENDPOINT, '')
+def platform_endpoint_of(endpoint: Optional[str], environ: Optional[Mapping[str, str]] = None) -> str:
+    """The Platform Plane's address of a client whose credential gets its tokens: the one given, else
+    ``PERMGUARD_PLATFORM_ENDPOINT``; an ``https://`` address with nothing after its host and port."""
+    held = endpoint if endpoint is not None else (os.environ if environ is None else environ).get(PLATFORM_ENDPOINT, '')
     if not held:
         raise usage(
             f'a credential that gets its tokens needs the Platform Plane, where the Authority Plane is read: '
-            f'{PLATFORM_ENDPOINT}'
+            f'platform_endpoint= or {PLATFORM_ENDPOINT}'
         )
     parsed = urlparse(held)
     if (
@@ -202,7 +204,7 @@ def jwt_parts(token: str) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
 class Credentials:
     """The one credential a :class:`permguard.Client` proves who it is with.
 
-    Build it with :meth:`from_env`, :meth:`from_files`, :meth:`from_access_key_file`,
+    Build it with :meth:`from_env`, :meth:`from_files`, :meth:`from_secret_key_file`,
     :meth:`from_spiffe` or :meth:`from_token`.
     """
 
@@ -212,20 +214,18 @@ class Credentials:
         _access_key: Optional[_AccessKey] = None,
         _attestation: Optional[_Attestation] = None,
         _token: Optional[str] = None,
-        _platform: Optional[str] = None,
     ) -> None:
         if sum(value is not None for value in (_access_key, _attestation, _token)) != 1:
             raise usage('a client proves who it is with one credential: build it with a Credentials.from_ method')
         self._access_key = _access_key
         self._attestation = _attestation
         self._token = _token
-        self.platform_endpoint = _platform
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> Credentials:
         """The one credential the environment names: ``PERMGUARD_SECRET_KEY_FILE``, the pair
-        ``PERMGUARD_TLS_CERT_FILE`` and ``PERMGUARD_TLS_KEY_FILE``, or ``SPIFFE_ENDPOINT_SOCKET``;
-        with ``PERMGUARD_PLATFORM_ENDPOINT``. None, or more than one, is refused."""
+        ``PERMGUARD_TLS_CERT_FILE`` and ``PERMGUARD_TLS_KEY_FILE``, or ``SPIFFE_ENDPOINT_SOCKET``.
+        None, or more than one, is refused."""
         held = os.environ if environ is None else environ
         secret, cert, key, socket = (
             held.get(name, '') for name in (SECRET_KEY_FILE, TLS_CERT_FILE, TLS_KEY_FILE, SOCKET_VARIABLE)
@@ -243,32 +243,30 @@ class Credentials:
         if len(named) > 1:
             raise usage(f'the environment names more than one credential ({", ".join(named)}): a client has one')
         if secret:
-            return cls.from_access_key_file(secret, platform_endpoint=_platform(None, held))
+            return cls.from_secret_key_file(secret)
         if cert or key:
             if not (cert and key):
                 raise usage(f'a certificate is named by both {TLS_CERT_FILE} and {TLS_KEY_FILE}')
-            return cls.from_files(cert=cert, key=key, platform_endpoint=_platform(None, held))
-        return cls.from_spiffe(socket, platform_endpoint=_platform(None, held))
+            return cls.from_files(cert=cert, key=key)
+        return cls.from_spiffe(socket)
 
     @classmethod
-    def from_files(cls, *, cert: str, key: str, platform_endpoint: Optional[str] = None) -> Credentials:
+    def from_files(cls, *, cert: str, key: str) -> Credentials:
         """A certificate whose one URI SAN is the client's identifier, and its private key, PEM
         files read again when they change; the key's file readable by its owner only."""
         if not cert or not key:
             raise usage('a certificate is named by its file and its private key file')
-        credentials = cls(
-            _attestation=_Attestation(cert=cert, key=key), _platform=_platform(platform_endpoint, os.environ)
-        )
+        credentials = cls(_attestation=_Attestation(cert=cert, key=key))
         credentials._attestation.current()  # type: ignore[union-attr]
         return credentials
 
     @classmethod
-    def from_access_key_file(cls, path: str, *, platform_endpoint: Optional[str] = None) -> Credentials:
+    def from_secret_key_file(cls, path: str) -> Credentials:
         """A service account's key file, as ``permguard authority keys create`` wrote it, readable by
         its owner only: bearer tokens, toward TLS listeners only."""
         if not path:
             raise usage(f'an access key is read from its key file: {SECRET_KEY_FILE}')
-        credentials = cls(_access_key=_AccessKey(path), _platform=_platform(platform_endpoint, os.environ))
+        credentials = cls(_access_key=_AccessKey(path))
         credentials._access_key.current()  # type: ignore[union-attr]
         return credentials
 
@@ -278,17 +276,13 @@ class Credentials:
         socket: Optional[str] = None,
         *,
         spiffe_id: Optional[str] = None,
-        platform_endpoint: Optional[str] = None,
     ) -> Credentials:
         """The X.509-SVID the SPIFFE Workload API at ``socket`` gives, ``SPIFFE_ENDPOINT_SOCKET``
         when ``None``: the one of ``spiffe_id``, or the only one."""
         held = socket if socket is not None else os.environ.get(SOCKET_VARIABLE, '')
         if not held:
             raise usage(f'an SVID is read from the Workload API: {SOCKET_VARIABLE}')
-        return cls(
-            _attestation=_Attestation(api=WorkloadApi(held, spiffe_id)),
-            _platform=_platform(platform_endpoint, os.environ),
-        )
+        return cls(_attestation=_Attestation(api=WorkloadApi(held, spiffe_id)))
 
     @classmethod
     def from_token(cls, token: str) -> Credentials:

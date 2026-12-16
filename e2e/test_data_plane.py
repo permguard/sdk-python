@@ -94,10 +94,14 @@ def test_a_certificate_gets_its_token_and_proves_its_key(variable: str) -> None:
     Authority Plane from the Platform Plane, gets a token for the Data Plane bound to the
     certificate's key, proves the key with DPoP on the TLS listener, and is answered as the
     authenticated caller it is: its signed response is made."""
-    credentials = Credentials.from_files(
-        cert=_tls('developer.pem'), key=_tls('developer.key'), platform_endpoint=_variable('E2E_PLATFORM')
-    )
-    with Client(_variable(variable), resource=DATA_PLANE, credentials=credentials, ca_file=_tls('ca.pem')) as client:
+    credentials = Credentials.from_files(cert=_tls('developer.pem'), key=_tls('developer.key'))
+    with Client(
+        _variable(variable),
+        resource=DATA_PLANE,
+        credentials=credentials,
+        ca_file=_tls('ca.pem'),
+        platform_endpoint=_variable('E2E_PLATFORM'),
+    ) as client:
         assert client.evaluate(_ask('alice')).decision
         assert not client.evaluate(_ask('bob')).decision
         signed = _ask('alice')

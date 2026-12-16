@@ -90,15 +90,18 @@ class Authorizer:
     """What a connection shows and each request toward one destination carries."""
 
     def __init__(
-        self, credentials: Credentials, resource: Optional[str], ca_file: Optional[str], timeout: float
+        self,
+        credentials: Credentials,
+        resource: Optional[str],
+        ca_file: Optional[str],
+        timeout: float,
+        platform_endpoint: Optional[str],
     ) -> None:
         self._credentials = credentials
         self._resource = resource
         self._ca_file = ca_file
         self._timeout = timeout
-        self._platform = (
-            Platform(credentials.platform_endpoint, ca_file, timeout) if credentials.platform_endpoint else None
-        )
+        self._platform = Platform(platform_endpoint, ca_file, timeout) if platform_endpoint else None
         self._lock = threading.Lock()
         self._held: Dict[Tuple[str, str, str, str, str], Issued] = {}
         # The key an access key's tokens are bound to once the Authority Plane binds every token:
@@ -256,7 +259,7 @@ class Authorizer:
         except (UnicodeDecodeError, ValueError, KeyError, TypeError) as error:
             raise Refusal(
                 Refusal.UNAVAILABLE,
-                'answer_malformed',
+                'malformed_response',
                 'the Authority Plane answered something that is not a token answer',
             ) from error
         if (
@@ -266,7 +269,7 @@ class Authorizer:
             or lifetime <= 0
         ):
             raise Refusal(
-                Refusal.UNAVAILABLE, 'answer_malformed', 'the Authority Plane answered a malformed token answer'
+                Refusal.UNAVAILABLE, 'malformed_response', 'the Authority Plane answered a malformed token answer'
             )
         parts = jwt_parts(token)
         if parts is None or parts[0].get('typ') != ACCESS_TOKEN_TYPE:

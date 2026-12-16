@@ -161,7 +161,7 @@ class WorkloadApi:
             return chain_pem, key_pem
 
     def _ask(self) -> List[Dict[int, bytes]]:
-        channel = grpc.insecure_channel(self._target)
+        channel = grpc.insecure_channel(self._target, options=[('grpc.enable_http_proxy', 0)])
         try:
             fetch = channel.unary_stream(
                 _METHOD, request_serializer=lambda _: b'', response_deserializer=lambda data: data

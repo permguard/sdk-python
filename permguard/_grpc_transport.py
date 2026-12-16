@@ -25,6 +25,11 @@ _SERVICE = '/permguard.data.v1.PolicyDecisionPoint/'
 
 T = TypeVar('T')
 
+#: The channel connects to the data plane itself: no proxy of the environment (``grpc_proxy``,
+#: ``https_proxy``, ``http_proxy``) stands between it and the listener its connection is for, whose
+#: profile, attestation and DPoP nonce the connection carries.
+NO_PROXY = [('grpc.enable_http_proxy', 0)]
+
 
 class _Channel:
     """One channel, what the listener's handshake told and the nonce its replica gave last: a gRPC
@@ -99,7 +104,7 @@ class GRPCTransport:
                 held.held.close()
                 self._channel = None
             if not self._secure:
-                self._channel = _Channel(grpc.insecure_channel(self._target), None, _tls.TLS)
+                self._channel = _Channel(grpc.insecure_channel(self._target, options=NO_PROXY), None, _tls.TLS)
                 return self._channel
             identity = (attested.chain_pem, attested.key_pem) if attested is not None else None
             listener = _tls.TLS
@@ -114,7 +119,9 @@ class GRPCTransport:
                 private_key=identity[1] if identity is not None else None,
                 certificate_chain=identity[0] if identity is not None else None,
             )
-            self._channel = _Channel(grpc.secure_channel(self._target, credentials), attested, listener)
+            self._channel = _Channel(
+                grpc.secure_channel(self._target, credentials, options=NO_PROXY), attested, listener
+            )
             return self._channel
 
     def _call(

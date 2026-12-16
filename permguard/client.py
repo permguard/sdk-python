@@ -12,7 +12,7 @@ from permguard._grpc_transport import GRPCTransport
 from permguard._http_transport import HTTPTransport
 from permguard._tokens import Authorizer
 from permguard._transport import Transport
-from permguard.credentials import Credentials
+from permguard.credentials import Credentials, platform_endpoint_of
 from permguard.identifiers import Identifier
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
@@ -28,7 +28,8 @@ class Client:
     ``expect_identifier`` the server's certificate must also name ``resource`` as its one URI SAN,
     checked before anything is sent, so a decision is proved to come from that Plane. With
     ``credentials`` the client gets its tokens itself, of the profile the listener's handshake tells,
-    and renews them before they expire.
+    at the Authority Plane the Platform Plane names (``platform_endpoint``,
+    ``PERMGUARD_PLATFORM_ENDPOINT`` when left out), and renews them before they expire.
     """
 
     def __init__(
@@ -41,6 +42,7 @@ class Client:
         headers: Optional[Mapping[str, str]] = None,
         ca_file: Optional[str] = None,
         expect_identifier: bool = False,
+        platform_endpoint: Optional[str] = None,
     ) -> None:
         if timeout <= 0:
             raise ValueError('timeout must be greater than zero')
@@ -71,7 +73,8 @@ class Client:
                 raise usage('a credential is presented only over TLS: the endpoint is https:// or grpcs://')
             if credentials._token is None and resource is None:
                 raise usage("a credential that gets its tokens asks them for the Data Plane's identifier: resource=")
-            authorizer = Authorizer(credentials, resource, ca_file, timeout)
+            platform = None if credentials._token is not None else platform_endpoint_of(platform_endpoint)
+            authorizer = Authorizer(credentials, resource, ca_file, timeout, platform)
         if scheme in ('http', 'https'):
             self._transport: Transport = HTTPTransport(
                 parsed, timeout, held_headers, ca_file, authorizer, expected=resource if expect_identifier else None

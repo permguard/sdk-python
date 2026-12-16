@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import serialization
 from permguard import Client, Credentials, EvaluateRequest, Refusal
 from permguard._dpop import ProofKey, thumbprint
 from permguard._platform import Platform
+from permguard.credentials import platform_endpoint_of
 from tests._planes import DATA_PLANE, ORDERS, Authority, Planes, claims_of, token_of, verify_proof, x5t
 
 
@@ -53,12 +54,19 @@ def _access_key(authority: Authority, mode: int = 0o600) -> str:
 
 def _client(planes: Planes, credentials: Credentials, listener: str = 'tls', **kwargs: Any) -> Client:
     server = planes.tls if listener == 'tls' else planes.mtls
-    return Client(server.url, resource=DATA_PLANE, credentials=credentials, ca_file=planes.authority.ca_file, **kwargs)
+    return Client(
+        server.url,
+        resource=DATA_PLANE,
+        credentials=credentials,
+        ca_file=planes.authority.ca_file,
+        platform_endpoint=planes.platform.url,
+        **kwargs,
+    )
 
 
 def _files(planes: Planes, name: str = 'orders', **kwargs: Any) -> Credentials:
     cert, key = planes.authority.attestation(name, **kwargs)
-    return Credentials.from_files(cert=cert, key=key, platform_endpoint=planes.platform.url)
+    return Credentials.from_files(cert=cert, key=key)
 
 
 # The credential.
@@ -72,7 +80,7 @@ def test_from_env_takes_the_one_credential_the_environment_names(authority: Auth
         'Credentials(access_key_file='
     )
     files = Credentials.from_env({**platform, 'PERMGUARD_TLS_CERT_FILE': cert, 'PERMGUARD_TLS_KEY_FILE': key})
-    assert files.platform_endpoint == 'https://platform.localhost:11443'
+    assert 'cert=' in repr(files)
     spiffe = Credentials.from_env({**platform, 'SPIFFE_ENDPOINT_SOCKET': 'unix:///run/spire/agent.sock'})
     assert 'spiffe' in repr(spiffe)
 
@@ -89,11 +97,17 @@ def test_from_env_takes_the_one_credential_the_environment_names(authority: Auth
         ),
         ({**platform, 'PERMGUARD_SECRET_KEY_FILE': secret, 'SPIFFE_ENDPOINT_SOCKET': 'unix:///s'}, 'more than one'),
         ({**platform, 'PERMGUARD_TLS_CERT_FILE': cert}, 'both PERMGUARD_TLS_CERT_FILE and PERMGUARD_TLS_KEY_FILE'),
-        ({'PERMGUARD_SECRET_KEY_FILE': secret}, 'PERMGUARD_PLATFORM_ENDPOINT'),
-        ({'PERMGUARD_PLATFORM_ENDPOINT': 'http://platform:11443', 'PERMGUARD_SECRET_KEY_FILE': secret}, 'https://'),
         ({**platform, 'SPIFFE_ENDPOINT_SOCKET': 'unix://relative'}, 'Workload API socket'),
     ):
         refusal = _refused(lambda environ=environ: Credentials.from_env(environ))
+        assert (refusal.error_class, refusal.code) == ('validation', 'usage')
+        assert says in refusal.message, refusal.message
+    # A credential that gets its tokens needs the Platform Plane, over verified TLS.
+    for environ, says in (
+        ({}, 'PERMGUARD_PLATFORM_ENDPOINT'),
+        ({'PERMGUARD_PLATFORM_ENDPOINT': 'http://p:11443'}, 'https://'),
+    ):
+        refusal = _refused(lambda environ=environ: platform_endpoint_of(None, environ))
         assert (refusal.error_class, refusal.code) == ('validation', 'usage')
         assert says in refusal.message, refusal.message
 
@@ -101,41 +115,28 @@ def test_from_env_takes_the_one_credential_the_environment_names(authority: Auth
 @pytest.mark.skipif(os.name != 'posix', reason='owner and mode are POSIX')
 def test_a_secret_or_private_key_others_can_read_is_refused(authority: Authority) -> None:
     """The key stays put: a secret key file or an attestation key readable by others is refused."""
-    refusal = _refused(
-        lambda: Credentials.from_access_key_file(_access_key(authority, 0o644), platform_endpoint='https://p')
-    )
+    refusal = _refused(lambda: Credentials.from_secret_key_file(_access_key(authority, 0o644)))
     assert refusal.code == 'usage' and 'chmod 600' in refusal.message
     cert, key = authority.attestation('orders')
     os.chmod(key, 0o640)
-    refusal = _refused(lambda: Credentials.from_files(cert=cert, key=key, platform_endpoint='https://p'))
+    refusal = _refused(lambda: Credentials.from_files(cert=cert, key=key))
     assert refusal.code == 'usage' and 'chmod 600' in refusal.message
     link = os.path.join(authority.directory, 'linked.key')
     os.chmod(key, 0o600)
     os.symlink(key, link)
-    assert (
-        'is a link'
-        in _refused(lambda: Credentials.from_files(cert=cert, key=link, platform_endpoint='https://p')).message
-    )
+    assert 'is a link' in _refused(lambda: Credentials.from_files(cert=cert, key=link)).message
 
 
 def test_an_attestation_names_exactly_one_identifier_with_its_own_key(authority: Authority) -> None:
     for uris in ((), (ORDERS, 'permguard://localhost/global/local/application/other')):
         cert, key = authority.attestation('many', uris=uris)
-        refusal = _refused(
-            lambda cert=cert, key=key: Credentials.from_files(cert=cert, key=key, platform_endpoint='https://p')
-        )
+        refusal = _refused(lambda cert=cert, key=key: Credentials.from_files(cert=cert, key=key))
         assert f'{len(uris)} URI SANs' in refusal.message
     cert, _ = authority.attestation('orders')
     _, other = authority.attestation('other')
-    assert (
-        'not the key of its certificate'
-        in _refused(lambda: Credentials.from_files(cert=cert, key=other, platform_endpoint='https://p')).message
-    )
+    assert 'not the key of its certificate' in _refused(lambda: Credentials.from_files(cert=cert, key=other)).message
     unreadable = authority.write('billing.key', b'secret_key: pgsk_only\n')
-    assert (
-        'access_key'
-        in _refused(lambda: Credentials.from_access_key_file(unreadable, platform_endpoint='https://p')).message
-    )
+    assert 'access_key' in _refused(lambda: Credentials.from_secret_key_file(unreadable)).message
 
 
 def test_a_given_token_is_an_access_keys_bearer_only() -> None:
@@ -219,7 +220,7 @@ def test_an_attestation_toward_an_mtls_listener_is_bound_to_its_certificate(plan
 
 
 def test_an_access_key_gets_a_bearer_for_tls_listeners_only(planes: Planes) -> None:
-    credentials = Credentials.from_access_key_file(_access_key(planes.authority), platform_endpoint=planes.platform.url)
+    credentials = Credentials.from_secret_key_file(_access_key(planes.authority))
     with _client(planes, credentials) as client:
         assert client.evaluate(_ask()).decision
     ask = planes.token_asks[0]
@@ -239,7 +240,7 @@ def test_an_access_key_binds_a_key_of_its_own_when_every_token_is_bound(planes: 
     """Who can use mTLS: an Authority Plane that binds every token, as under `regulated`, refuses a
     bearer ask `invalid_dpop_proof`; the client binds a key of its own and asks once more."""
     planes.binds_every_token = True
-    credentials = Credentials.from_access_key_file(_access_key(planes.authority), platform_endpoint=planes.platform.url)
+    credentials = Credentials.from_secret_key_file(_access_key(planes.authority))
     with _client(planes, credentials) as client:
         assert client.evaluate(_ask()).decision
         assert client.evaluate(_ask()).decision
@@ -314,7 +315,7 @@ def test_sec_020_a_certificate_its_token_and_its_connection_rotate_together(plan
     """SEC-020: a certificate replaced on disk is shown on a new connection, with a new token bound
     to it; no connection shows a certificate its token does not name."""
     cert, key = planes.authority.attestation('orders')
-    credentials = Credentials.from_files(cert=cert, key=key, platform_endpoint=planes.platform.url)
+    credentials = Credentials.from_files(cert=cert, key=key)
     with _client(planes, credentials, 'mtls') as client:
         client.evaluate(_ask())
         planes.authority.attestation('orders')
@@ -372,7 +373,7 @@ def test_the_platform_plane_names_the_authority_plane_and_a_new_one_is_never_fol
     planes.platform_document['version'] = 2
     assert platform.authority().url == 'https://moved.localhost:8443', 'unreadable: the record held serves'
     fresh = Platform(planes.platform.url, planes.authority.ca_file, 5.0)
-    assert _refused(fresh.authority).code == 'answer_malformed'
+    assert _refused(fresh.authority).code == 'malformed_response'
 
 
 AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
@@ -381,7 +382,7 @@ AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
 def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
     """Exchange it for a token: `cnf.x5t#S256` is the SHA-256 of the certificate in DER."""
     cert, key = authority.attestation('orders')
-    attested = Credentials.from_files(cert=cert, key=key, platform_endpoint='https://p')._attestation.current()  # type: ignore[union-attr]
+    attested = Credentials.from_files(cert=cert, key=key)._attestation.current()  # type: ignore[union-attr]
     with open(cert, 'rb') as file:
         leaf = x509.load_pem_x509_certificates(file.read())[0]
     assert attested.x5t == x5t(leaf.public_bytes(serialization.Encoding.DER))
@@ -397,6 +398,7 @@ def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
         resource=DATA_PLANE,
         credentials=credentials,
         ca_file=planes.authority.ca_file,
+        platform_endpoint=planes.platform.url,
         expect_identifier=True,
     ) as client:
         assert client.evaluate(_ask()).decision
@@ -409,6 +411,7 @@ def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
             resource=other,
             credentials=credentials,
             ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
             expect_identifier=True,
         ) as client:
             refusal = _refused(lambda client=client: client.evaluate(_ask()))
@@ -430,6 +433,7 @@ def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Plane
         resource='permguard://acme.com/global/eu-west-1/data-plane/dp-01',
         credentials=_files(planes),
         ca_file=planes.authority.ca_file,
+        platform_endpoint=planes.platform.url,
     ) as client:
         refusal = _refused(lambda: client.evaluate(_ask()))
     assert refusal.code == 'usage' and 'partition' in refusal.message

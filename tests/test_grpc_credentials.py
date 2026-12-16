@@ -88,11 +88,15 @@ def test_an_attestation_over_grpc_takes_the_listeners_profile(planes: Planes, mu
     token sent as `DPoP` with a proof as `dpop` metadata, the replica's nonce asked once per
     channel; toward mTLS an `x5t#S256` token beside the same certificate."""
     cert, key = planes.authority.attestation('orders')
-    credentials = Credentials.from_files(cert=cert, key=key, platform_endpoint=planes.platform.url)
+    credentials = Credentials.from_files(cert=cert, key=key)
     server, plane, port = _serve(planes.authority, mutual)
     try:
         with Client(
-            f'grpcs://localhost:{port}', resource=DATA_PLANE, credentials=credentials, ca_file=planes.authority.ca_file
+            f'grpcs://localhost:{port}',
+            resource=DATA_PLANE,
+            credentials=credentials,
+            ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
         ) as client:
             assert client.evaluate(_ask()).decision
             assert client.evaluate(_ask()).decision
@@ -106,11 +110,15 @@ def test_an_attestation_over_grpc_takes_the_listeners_profile(planes: Planes, mu
 
 def test_an_access_key_over_grpc_never_reaches_an_mtls_listener(planes: Planes) -> None:
     secret = planes.authority.write('billing.key', b'access_key: pgak_b\nsecret_key: pgsk_s\n')
-    credentials = Credentials.from_access_key_file(secret, platform_endpoint=planes.platform.url)
+    credentials = Credentials.from_secret_key_file(secret)
     server, plane, port = _serve(planes.authority, True)
     try:
         with Client(
-            f'grpcs://localhost:{port}', resource=DATA_PLANE, credentials=credentials, ca_file=planes.authority.ca_file
+            f'grpcs://localhost:{port}',
+            resource=DATA_PLANE,
+            credentials=credentials,
+            ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
         ) as client, pytest.raises(Refusal) as caught:
             client.evaluate(_ask())
     finally:
@@ -173,9 +181,13 @@ def test_an_svid_from_the_workload_api_is_the_credential(planes: Planes) -> None
     """SDKs, SPIFFE: the X.509-SVID the Workload API gives is shown at `/token` and on the wire."""
     api = WorkloadApi([_svid(planes.authority, SVID)])
     try:
-        credentials = Credentials.from_spiffe(api.socket, platform_endpoint=planes.platform.url)
+        credentials = Credentials.from_spiffe(api.socket)
         with Client(
-            planes.mtls.url, resource=DATA_PLANE, credentials=credentials, ca_file=planes.authority.ca_file
+            planes.mtls.url,
+            resource=DATA_PLANE,
+            credentials=credentials,
+            ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
         ) as client:
             assert client.evaluate(_ask()).decision
             assert client.evaluate(_ask()).decision
@@ -192,11 +204,11 @@ def test_the_workload_api_gives_the_one_svid_named(planes: Planes) -> None:
     other = 'spiffe://localhost/ns/checkout/sa/other'
     api = WorkloadApi([_svid(planes.authority, SVID), _svid(planes.authority, other)])
     try:
-        several = Credentials.from_spiffe(api.socket, platform_endpoint=planes.platform.url)
+        several = Credentials.from_spiffe(api.socket)
         with pytest.raises(Refusal) as caught:
             several._attestation.current()  # type: ignore[union-attr]
         assert caught.value.code == 'usage' and 'gives 2 SVIDs' in caught.value.message
-        named = Credentials.from_spiffe(api.socket, spiffe_id=other, platform_endpoint=planes.platform.url)
+        named = Credentials.from_spiffe(api.socket, spiffe_id=other)
         assert named._attestation.current().identifier == other  # type: ignore[union-attr]
     finally:
         api.close()

@@ -4,8 +4,8 @@
 #
 # Checks that the contract this SDK carries is the one of the Permguard PERMGUARD_CONTRACT names, a
 # release tag or a commit, byte for byte (BUG-0077): `pdp.proto`, once the language's own `option`
-# lines are left out, and the shared vectors of identifiers, references, resources and selectors
-# the SDK's tests read. Usage: scripts/check-contract.sh
+# lines are left out, the shared vectors of identifiers, references, resources and selectors the
+# SDK's tests read, and the registry of stable codes. Usage: scripts/check-contract.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,5 +26,6 @@ done <<'FILES'
 proto/permguard/data/v1/pdp.proto contracts/proto/permguard/data/v1/pdp.proto
 contracts/vectors/identifiers.json contracts/vectors/identifiers.json
 contracts/vectors/selectors.json contracts/vectors/selectors.json
+contracts/codes.json contracts/codes.json
 FILES
 exit "$status"

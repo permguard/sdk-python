@@ -60,7 +60,7 @@ def exchange(
             raw = response.read(MAX_ANSWER_BYTES + 1)
             if len(raw) > MAX_ANSWER_BYTES:
                 raise Refusal(
-                    Refusal.UNAVAILABLE, 'answer_malformed', f'{what} answered more than {MAX_ANSWER_BYTES} bytes'
+                    Refusal.UNAVAILABLE, 'malformed_response', f'{what} answered more than {MAX_ANSWER_BYTES} bytes'
                 )
             answer = Answer(response.status, {name.lower(): value for name, value in response.getheaders()}, raw)
             asked = nonce_asked(answer) if nonce is None else None

@@ -99,9 +99,7 @@ def test_the_discovery_document_is_read_whole_on_both_transports() -> None:
             state='serving',
             stage='v1',
             limits={'max_evaluations': 64},
-            response_signing=pdp_pb2.ResponseSigning(
-                state='optional', validity_seconds=300, clock_skew_seconds=30
-            ),
+            response_signing=pdp_pb2.ResponseSigning(state='optional', validity_seconds=300, clock_skew_seconds=30),
         )
     )
     from_http = configuration_from_dict(
@@ -126,6 +124,4 @@ def test_the_discovery_document_is_read_whole_on_both_transports() -> None:
         None,
     )
     assert from_http.limits == {'max_evaluations': 64}
-    assert from_http.response_signing == ResponseSigning(
-        state='optional', validity_seconds=300, clock_skew_seconds=30
-    )
+    assert from_http.response_signing == ResponseSigning(state='optional', validity_seconds=300, clock_skew_seconds=30)
