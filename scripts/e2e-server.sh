@@ -56,14 +56,14 @@ configure() {
   for p in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
     perl -pi -e "s/(127\.0\.0\.1|localhost):${p}\b/\$1:$(port $p)/g" "$work/config.yml"
   done
-  # The Control and Data Plane on TLS, with the development server certificate: a credential is
-  # presented over TLS only.
+  # The Control and Data Plane on TLS, each serving its own attestation, which the CLI proves by its
+  # URI SAN: a credential is presented over TLS only.
   python3 - "$work/config.yml" "$(port 6443)" "$(port 7443)" <<'PYTHON'
 import re, sys
 path, control, data = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(path).read()
-tls = '      tls:\n        cert: tls/server.pem\n        key: tls/server.key\n'
-for plane, port in (('controlPlane', control), ('dataPlane', data)):
+for plane, port, attestation in (('controlPlane', control, 'control-plane'), ('dataPlane', data, 'data-plane')):
+    tls = '      tls:\n        cert: tls/%s.pem\n        key: tls/%s.key\n' % (attestation, attestation)
     listener = re.compile(r'(%s:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)'
                           r'(    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)' % (plane, port, port))
     replaced, count = listener.subn(

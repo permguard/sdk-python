@@ -99,6 +99,16 @@ def test_grpc_refusal_is_structured(grpc_endpoint: Tuple[str, grpc.Server]) -> N
     assert caught.value.grpc_code == grpc.StatusCode.INVALID_ARGUMENT
 
 
+def test_the_tenant_beside_the_zone_is_sent_on_both_transports() -> None:
+    tenant = '0198f2aa-0000-7000-8000-000000000077'
+    named = EvaluateRequest(zone='acme', ledger='documents', tenant=tenant)
+    assert request_to_dict(named)['tenant'] == tenant
+    assert request_to_proto(named).tenant == tenant
+    left = EvaluateRequest(zone='acme', ledger='documents')
+    assert 'tenant' not in request_to_dict(left)
+    assert request_to_proto(left).tenant == ''
+
+
 def test_grpc_mapper_preserves_presence_and_rejects_lossy_integers() -> None:
     request = EvaluateRequest(
         zone='acme',

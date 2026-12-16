@@ -70,6 +70,15 @@ def test_against_a_real_data_plane(variable: str) -> None:
         missing.ledger = 'nope'
         assert _refusal_code(lambda: client.evaluate(missing)) == 'ledger_not_served'
 
+        # The tenant beside the zone: `application`, the zone's own, decides as when left out;
+        # another tenant holds no such zone, and this plane does not serve it.
+        named = _ask('alice')
+        named.tenant = 'application'
+        assert client.evaluate(named).decision, 'alice reads, the tenant named'
+        elsewhere = _ask('alice')
+        elsewhere.tenant = '0198f2aa-0000-7000-8000-000000000077'
+        assert _refusal_code(lambda: client.evaluate(elsewhere)) == 'ledger_not_served'
+
         # A signed response is addressed to an authenticated caller, and this one presents no
         # token, so the plane refuses rather than answer unsigned; an empty nonce is a nonce too,
         # on both transports (BUG-0355).

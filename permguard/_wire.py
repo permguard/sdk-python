@@ -41,6 +41,7 @@ def request_to_dict(request: EvaluateRequest) -> Dict[str, Any]:
 
     _check_request(request)
     payload: Dict[str, Any] = {'zone': request.zone, 'ledger': request.ledger}
+    _put(payload, 'tenant', request.tenant)
     _put(payload, 'profile', request.profile)
     _put(payload, 'subject', _entity_to_dict(request.subject))
     _put(payload, 'resource', _entity_to_dict(request.resource))
@@ -101,6 +102,7 @@ def request_to_proto(request: EvaluateRequest) -> pdp_pb2.EvaluateRequest:
     _check_request(request)
     semantic = _semantic_to_proto(request.options)
     return pdp_pb2.EvaluateRequest(
+        tenant=request.tenant or '',
         zone=request.zone,
         ledger=request.ledger,
         # A set profile or nonce is sent even when empty, as over HTTP: the plane refuses an empty one

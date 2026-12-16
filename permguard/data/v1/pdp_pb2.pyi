@@ -89,7 +89,7 @@ class Evaluation(_message.Message):
     def __init__(self, subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Union[PartitionInputs, _Mapping]] = ...) -> None: ...
 
 class EvaluateRequest(_message.Message):
-    __slots__ = ("zone", "ledger", "profile", "subject", "resource", "action", "context", "principal", "evaluations", "evaluations_semantic", "request_id", "partition_inputs", "request_nonce")
+    __slots__ = ("zone", "ledger", "profile", "subject", "resource", "action", "context", "principal", "evaluations", "evaluations_semantic", "request_id", "partition_inputs", "request_nonce", "tenant")
     class PartitionInputsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -110,6 +110,7 @@ class EvaluateRequest(_message.Message):
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     PARTITION_INPUTS_FIELD_NUMBER: _ClassVar[int]
     REQUEST_NONCE_FIELD_NUMBER: _ClassVar[int]
+    TENANT_FIELD_NUMBER: _ClassVar[int]
     zone: str
     ledger: str
     profile: str
@@ -123,7 +124,8 @@ class EvaluateRequest(_message.Message):
     request_id: str
     partition_inputs: _containers.MessageMap[str, PartitionInput]
     request_nonce: str
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., principal: _Optional[_Union[Entity, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[Evaluation, _Mapping]]] = ..., evaluations_semantic: _Optional[_Union[EvaluationsSemantic, str]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Mapping[str, PartitionInput]] = ..., request_nonce: _Optional[str] = ...) -> None: ...
+    tenant: str
+    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., principal: _Optional[_Union[Entity, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[Evaluation, _Mapping]]] = ..., evaluations_semantic: _Optional[_Union[EvaluationsSemantic, str]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Mapping[str, PartitionInput]] = ..., request_nonce: _Optional[str] = ..., tenant: _Optional[str] = ...) -> None: ...
 
 class Reason(_message.Message):
     __slots__ = ("code", "message")
