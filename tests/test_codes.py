@@ -24,7 +24,7 @@ def test_the_sdks_codes_are_the_registrys() -> None:
         (_tls.USAGE, 'validation'),
         ('invalid_argument', 'validation'),
         ('invalid_selector', 'validation'),
-        ('malformed_response', Refusal.UNAVAILABLE),
+        (Refusal.MALFORMED_RESPONSE, Refusal.UNAVAILABLE),
         ('http_status', None),
         ('unauthenticated', None),
         ('use_dpop_nonce', None),

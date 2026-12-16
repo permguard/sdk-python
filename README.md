@@ -220,10 +220,12 @@ with Client(
 | Token       | none: a token given by the caller, never renewed                        | `Credentials.from_token(token)`                      |
 
 These are the only variables the SDK reads, the same in every Permguard SDK: a SPIFFE ID is named in code, `Credentials.from_spiffe(socket, spiffe_id=...)`, when the socket gives more than one SVID.
+A secret key file or a private key is read only as the Permguard CLI reads its secret key file: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
+On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
+A given token is an access key's bearer for one data plane: it must be an access token (`typ` `at+jwt`) without `cnf`, whose `aud` is the `resource`, which is required with it; any other is refused before anything is sent.
 Every credential but a given token also needs the Platform Plane, `PERMGUARD_PLATFORM_ENDPOINT` or the client's `platform_endpoint`, where the SDK reads which Authority Plane to ask and the issuer its tokens carry, at start and every five minutes.
 
 The access key file is the one `permguard authority keys create` writes, an `access_key:` line and a `secret_key:` line.
-It and a certificate's private key are read only when their owner alone may read them (`chmod 600`), or when root owns them and its group may only read them, as an orchestrator mounts a secret.
 Files are read again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
 
 A certificate or an SVID is always offered on the wire, and the token takes the profile of the listener, learnt from the handshake:
@@ -265,6 +267,7 @@ Compatibility is tied to that versioned interface, not to a server minor release
 
 The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `proto/`, and its shared vectors of identifiers and selectors and its registry of stable codes, in `contracts/`.
 CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, with a certificate and with an access key.
+An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `request_nonce`, and the answer carries the plane's `attestation` and each decision's `context.evidence`; the discovery document carries the version, lifecycle, limits and response signing.
 The temporal interface, `permguard.api.pdp.temporal.v1alpha1`, is not covered by this SDK.
 

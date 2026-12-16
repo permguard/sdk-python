@@ -120,7 +120,8 @@ def test_a_secret_or_private_key_others_can_read_is_refused(authority: Authority
     cert, key = authority.attestation('orders')
     os.chmod(key, 0o640)
     refusal = _refused(lambda: Credentials.from_files(cert=cert, key=key))
-    assert refusal.code == 'usage' and 'chmod 600' in refusal.message
+    assert refusal.code == 'usage'
+    assert f'the private key {key}: may be read by others than its owner: chmod 600 it' in refusal.message
     link = os.path.join(authority.directory, 'linked.key')
     os.chmod(key, 0o600)
     os.symlink(key, link)
@@ -255,6 +256,10 @@ def test_a_given_token_is_sent_as_it_is_toward_tls_only(planes: Planes) -> None:
     assert planes.data_seen.requests[0]['authorization'] == f'Bearer {token}' and not planes.token_asks
     with _client(planes, Credentials.from_token(token), 'mtls') as client:
         assert _refused(lambda: client.evaluate(_ask())).code == 'tls_client_certificate_required'
+    # A bearer for one Data Plane: its audience is the resource, which is required to check it.
+    elsewhere = Credentials.from_token(token_of({'aud': 'permguard://acme.com/global/eu-west-1/data-plane/other'}))
+    assert _refused(lambda: _client(planes, elsewhere)).code == 'usage'
+    assert _refused(lambda: Client(planes.tls.url, credentials=Credentials.from_token(token))).code == 'usage'
 
 
 @pytest.mark.parametrize(

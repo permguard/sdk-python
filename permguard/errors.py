@@ -28,6 +28,7 @@ class Refusal(Exception):
     UNAVAILABLE = 'unavailable'
     TIMEOUT = 'timeout'
     CONNECT_FAILED = 'connect_failed'
+    MALFORMED_RESPONSE = 'malformed_response'
 
     def __init__(
         self,

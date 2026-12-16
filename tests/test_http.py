@@ -174,5 +174,7 @@ def test_http_error_body_that_is_not_json_is_a_refusal(
             client.evaluate(EvaluateRequest(zone='acme', ledger='empty-401'))
         assert caught.value.http_status == 401
         assert caught.value.error_class == 'authorization'
-        with pytest.raises(RuntimeError, match='decode Permguard HTTP response'):
+        # A success that does not read is malformed_response, class unavailable, in every SDK.
+        with pytest.raises(Refusal) as caught:
             client.evaluate(EvaluateRequest(zone='acme', ledger='not-json'))
+        assert (caught.value.error_class, caught.value.code) == ('unavailable', 'malformed_response')

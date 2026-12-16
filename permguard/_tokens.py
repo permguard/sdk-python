@@ -259,7 +259,7 @@ class Authorizer:
         except (UnicodeDecodeError, ValueError, KeyError, TypeError) as error:
             raise Refusal(
                 Refusal.UNAVAILABLE,
-                'malformed_response',
+                Refusal.MALFORMED_RESPONSE,
                 'the Authority Plane answered something that is not a token answer',
             ) from error
         if (
@@ -269,7 +269,7 @@ class Authorizer:
             or lifetime <= 0
         ):
             raise Refusal(
-                Refusal.UNAVAILABLE, 'malformed_response', 'the Authority Plane answered a malformed token answer'
+                Refusal.UNAVAILABLE, Refusal.MALFORMED_RESPONSE, 'the Authority Plane answered a malformed token answer'
             )
         parts = jwt_parts(token)
         if parts is None or parts[0].get('typ') != ACCESS_TOKEN_TYPE:

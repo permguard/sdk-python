@@ -56,7 +56,7 @@ def read(path: str, what: str, private: bool = False) -> bytes:
             if private and os.name == 'posix':
                 why = _refusal(opened.st_uid, opened.st_mode, os.getuid(), linked)
                 if why is not None:
-                    raise usage(f'{what} {path} {why}')
+                    raise usage(f'{what} {path}: {why}')
             if not stat.S_ISREG(opened.st_mode) or opened.st_size > FILE_MAX:
                 raise usage(f'{what} {path} is not a file of at most 64 KiB')
             return file.read(FILE_MAX + 1)

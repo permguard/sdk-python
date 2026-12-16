@@ -12,7 +12,7 @@ from permguard._grpc_transport import GRPCTransport
 from permguard._http_transport import HTTPTransport
 from permguard._tokens import Authorizer
 from permguard._transport import Transport
-from permguard.credentials import Credentials, platform_endpoint_of
+from permguard.credentials import Credentials, jwt_parts, platform_endpoint_of
 from permguard.identifiers import Identifier
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
@@ -71,8 +71,16 @@ class Client:
         if credentials is not None:
             if scheme not in ('https', 'grpcs'):
                 raise usage('a credential is presented only over TLS: the endpoint is https:// or grpcs://')
-            if credentials._token is None and resource is None:
-                raise usage("a credential that gets its tokens asks them for the Data Plane's identifier: resource=")
+            if resource is None:
+                raise usage(
+                    "a credential's tokens are for one Data Plane, named by its identifier: resource=; a given "
+                    "token's audience is checked against it before it is sent"
+                )
+            if credentials._token is not None:
+                parts = jwt_parts(credentials._token)
+                audience = parts[1].get('aud') if parts is not None else None
+                if audience != str(Identifier.parse(resource)):
+                    raise usage(f'the token given is not for {resource}: its `aud` names another destination')
             platform = None if credentials._token is not None else platform_endpoint_of(platform_endpoint)
             authorizer = Authorizer(credentials, resource, ca_file, timeout, platform)
         if scheme in ('http', 'https'):

@@ -141,7 +141,7 @@ class _Attestation:
         self._held: Optional[Attested] = None
 
     def _read_files(self) -> Tuple[bytes, bytes]:
-        return read(self.cert or '', 'the certificate file'), read(self.key or '', 'the private key file', private=True)
+        return read(self.cert or '', 'the certificate file'), read(self.key or '', 'the private key', private=True)
 
     def current(self) -> Attested:
         if self.api is not None:

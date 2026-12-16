@@ -123,17 +123,26 @@ class HTTPTransport:
         with self._lock:
             status, raw = self._exchange(method, path, body, effective)
         if len(raw) > MAX_RESPONSE_BYTES:
-            raise RuntimeError(f'Permguard HTTP response exceeds {MAX_RESPONSE_BYTES} bytes')
+            raise Refusal(
+                Refusal.UNAVAILABLE,
+                Refusal.MALFORMED_RESPONSE,
+                f"the data plane's answer exceeds {MAX_RESPONSE_BYTES} bytes",
+            )
         # The status first: an error body need not be JSON, a proxy's or the PDP's own `413`
         # (BUG-0282).
         if status < HTTPStatus.OK or status >= HTTPStatus.MULTIPLE_CHOICES:
             raise _refusal(status, raw)
+        # An answer that does not read as the contract's is no server not reached, in every SDK.
         try:
             decoded = json.loads(raw.decode('utf-8'))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise RuntimeError(f'decode Permguard HTTP response: {error}') from error
+            raise Refusal(
+                Refusal.UNAVAILABLE, Refusal.MALFORMED_RESPONSE, f"the data plane's answer does not read: {error}"
+            ) from error
         if not isinstance(decoded, dict):
-            raise RuntimeError('decode Permguard HTTP response: expected a JSON object')
+            raise Refusal(
+                Refusal.UNAVAILABLE, Refusal.MALFORMED_RESPONSE, "the data plane's answer is not a JSON object"
+            )
         return decoded
 
     def _exchange(self, method: str, path: str, body: Optional[bytes], timeout: float) -> Tuple[int, bytes]:

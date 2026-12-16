@@ -44,7 +44,7 @@ class AuthorityPlane:
 
 
 def _malformed(endpoint: str, detail: str) -> Refusal:
-    return Refusal(Refusal.UNAVAILABLE, 'malformed_response', f'the platform document of {endpoint} {detail}')
+    return Refusal(Refusal.UNAVAILABLE, Refusal.MALFORMED_RESPONSE, f'the platform document of {endpoint} {detail}')
 
 
 def read_document(endpoint: str, payload: Any) -> Tuple[Identifier, AuthorityPlane]:
