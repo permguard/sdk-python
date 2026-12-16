@@ -181,7 +181,9 @@ def _refusal(error: grpc.RpcError) -> Refusal:
         if grpc_code == grpc.StatusCode.DEADLINE_EXCEEDED:
             return Refusal(Refusal.UNAVAILABLE, Refusal.TIMEOUT, error.details() or str(error), grpc_code=grpc_code)
         if grpc_code == grpc.StatusCode.UNAVAILABLE:
-            return Refusal(Refusal.UNAVAILABLE, Refusal.UNREACHABLE, error.details() or str(error), grpc_code=grpc_code)
+            return Refusal(
+                Refusal.UNAVAILABLE, Refusal.CONNECT_FAILED, error.details() or str(error), grpc_code=grpc_code
+            )
     return Refusal(
         values.get(GRPC_ERROR_CLASS, _grpc_class(grpc_code)),
         values.get(GRPC_ERROR_CODE, grpc_code.name.lower()),

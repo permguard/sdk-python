@@ -97,9 +97,7 @@ def test_a_certificate_gets_its_token_and_proves_its_key(variable: str) -> None:
     credentials = Credentials.from_files(
         cert=_tls('developer.pem'), key=_tls('developer.key'), platform_endpoint=_variable('E2E_PLATFORM')
     )
-    with Client(
-        _variable(variable), resource=DATA_PLANE, credentials=credentials, ca_file=_tls('ca.pem')
-    ) as client:
+    with Client(_variable(variable), resource=DATA_PLANE, credentials=credentials, ca_file=_tls('ca.pem')) as client:
         assert client.evaluate(_ask('alice')).decision
         assert not client.evaluate(_ask('bob')).decision
         signed = _ask('alice')

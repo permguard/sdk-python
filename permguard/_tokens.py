@@ -37,6 +37,7 @@ from permguard._files import usage
 from permguard._platform import Platform
 from permguard.credentials import Attested, Credentials, jwt_parts
 from permguard.errors import Refusal
+from permguard.identifiers import Identifier
 
 TOKEN_PATH = '/authority/v1/token'
 #: The `typ` of an access token's header (RFC 9068).
@@ -209,6 +210,13 @@ class Authorizer:
         if self._platform is None or self._resource is None:
             raise usage("a token is asked of the Platform Plane's Authority Plane, for one destination")
         authority = self._platform.authority()
+        destination = Identifier.parse(self._resource)
+        if (destination.org, destination.partition) != (authority.identifier.org, authority.identifier.partition):
+            # Planes work together only inside one partition: no credential goes toward another's.
+            raise usage(
+                f'{self._resource} is not of the partition of the Authority Plane the Platform Plane names, '
+                f'{authority.identifier}'
+            )
         form = {'grant_type': 'client_credentials', 'resource': self._resource}
         basic: Optional[str] = None
         if attested is not None:

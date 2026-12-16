@@ -25,6 +25,8 @@ class Client:
 
     ``resource`` is the Data Plane's identifier, the destination every token is asked for: the SDK
     never takes it from what the server says, and trusts the server by its DNS name. With
+    ``expect_identifier`` the server's certificate must also name ``resource`` as its one URI SAN,
+    checked before anything is sent, so a decision is proved to come from that Plane. With
     ``credentials`` the client gets its tokens itself, of the profile the listener's handshake tells,
     and renews them before they expire.
     """
@@ -38,6 +40,7 @@ class Client:
         timeout: float = 5.0,
         headers: Optional[Mapping[str, str]] = None,
         ca_file: Optional[str] = None,
+        expect_identifier: bool = False,
     ) -> None:
         if timeout <= 0:
             raise ValueError('timeout must be greater than zero')
@@ -55,6 +58,13 @@ class Client:
             destination = Identifier.parse(resource)
             if destination.kind != 'data-plane':
                 raise usage(f'{resource} is not a Data Plane: the decisions are asked of one')
+        if expect_identifier:
+            if resource is None:
+                raise usage("expect_identifier checks the server against the Data Plane's identifier: resource=")
+            if scheme != 'https':
+                # grpcio does its TLS itself and shows a client no peer certificate: a check on a
+                # handshake of the SDK's own would not prove the channel's connection.
+                raise usage('expect_identifier is checked on the connection itself: an https:// endpoint')
         authorizer: Optional[Authorizer] = None
         if credentials is not None:
             if scheme not in ('https', 'grpcs'):
@@ -63,7 +73,9 @@ class Client:
                 raise usage("a credential that gets its tokens asks them for the Data Plane's identifier: resource=")
             authorizer = Authorizer(credentials, resource, ca_file, timeout)
         if scheme in ('http', 'https'):
-            self._transport: Transport = HTTPTransport(parsed, timeout, held_headers, ca_file, authorizer)
+            self._transport: Transport = HTTPTransport(
+                parsed, timeout, held_headers, ca_file, authorizer, expected=resource if expect_identifier else None
+            )
         elif scheme in ('grpc', 'grpcs'):
             self._transport = GRPCTransport(parsed, timeout, held_headers, ca_file, authorizer)
         else:

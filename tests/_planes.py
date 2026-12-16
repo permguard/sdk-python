@@ -120,10 +120,13 @@ class Authority:
             f'{name}.key', key_pem(key)
         )
 
-    def server_context(self, client_auth: ssl.VerifyMode) -> ssl.SSLContext:
+    def server_context(self, client_auth: ssl.VerifyMode, uris: Tuple[str, ...] = ()) -> ssl.SSLContext:
+        """A listener's context: the server certificate for ``localhost``, naming ``uris`` beside it
+        when a Plane serves its attestation."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        certificate, key = self.server
-        context.load_cert_chain(self.write('server.pem', pem(certificate)), self.write('server.key', key_pem(key)))
+        certificate, key = self.issue(dns='localhost', uris=uris) if uris else self.server
+        name = 'named' if uris else 'server'
+        context.load_cert_chain(self.write(f'{name}.pem', pem(certificate)), self.write(f'{name}.key', key_pem(key)))
         context.verify_mode = client_auth
         if client_auth != ssl.CERT_NONE:
             context.load_verify_locations(self.ca_file)
@@ -255,6 +258,8 @@ class Planes:
         self.authority_plane = _Server(self._token, authority.server_context(ssl.CERT_OPTIONAL))
         self.tls = _Server(self._data, authority.server_context(ssl.CERT_NONE))
         self.mtls = _Server(self._data, authority.server_context(ssl.CERT_REQUIRED))
+        # A TLS listener serving the Data Plane's attestation: its URI SAN names the Plane.
+        self.named = _Server(self._data, authority.server_context(ssl.CERT_NONE, (DATA_PLANE,)))
         self.platform_document = {
             'version': 1,
             'platform': PLATFORM,
@@ -267,7 +272,7 @@ class Planes:
         }
 
     def close(self) -> None:
-        for server in (self.platform, self.authority_plane, self.tls, self.mtls):
+        for server in (self.platform, self.authority_plane, self.tls, self.mtls, self.named):
             server.close()
 
     def _platform(self, request: BaseHTTPRequestHandler) -> None:

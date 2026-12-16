@@ -91,7 +91,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 
 A deny is not an exception: it is a successful response whose `decision` is `False`.
 Validation, authorization, availability and server failures raise `permguard.Refusal`, with their stable `error_class` and `code`.
-A data plane that does not answer in time raises class `unavailable` and code `timeout`, one that cannot be reached class `unavailable` and code `unreachable`, the same on HTTP and gRPC.
+A data plane that does not answer in time raises class `unavailable` and code `timeout`, one that cannot be reached class `unavailable` and code `connect_failed`, the same on HTTP and gRPC.
 Cannot be reached means it never answered: a refused, reset or closed connection, an answer cut short, a name that does not resolve, or a TLS handshake that fails.
 A `context` or properties that are not a JSON object raise before the call with class `validation` and code `payload_malformed`.
 
@@ -175,18 +175,21 @@ with Client("https://pdp.example.com", timeout=5.0, ca_file="/etc/acme/ca.pem") 
     configuration = client.get_configuration()
 ```
 
-| Keyword       | Sets                                                                               |
-| ------------- | ---------------------------------------------------------------------------------- |
-| `resource`    | the Data Plane's identifier, the destination of every token, see Credentials       |
-| `credentials` | what the client proves who it is with, see Credentials                             |
-| `timeout`     | the timeout of every call, in seconds, 5 by default                                |
-| `headers`     | static headers, also sent as gRPC metadata; never `authorization` or `dpop`        |
-| `ca_file`     | the authorities a server's certificate is checked against, the system's by default |
+| Keyword             | Sets                                                                                                |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `resource`          | the Data Plane's identifier, the destination of every token, see Credentials                        |
+| `credentials`       | what the client proves who it is with, see Credentials                                              |
+| `timeout`           | the timeout of every call, in seconds, 5 by default                                                 |
+| `headers`           | static headers, also sent as gRPC metadata; never `authorization` or `dpop`                         |
+| `ca_file`           | the authorities a server's certificate is checked against, the system's by default                  |
+| `expect_identifier` | `https://` only: trust the data plane only when its certificate names `resource` as its one URI SAN |
 
 Every call also takes its own `timeout`.
 `get_configuration` reads the data plane's discovery document.
 The client reuses its HTTP connection or gRPC channel: use it as a context manager, or call `close()`.
 A server is trusted by its DNS name, under `ca_file` or the system's authorities.
+With `expect_identifier=True` its certificate must also name `resource` as its one URI SAN, checked on the connection before anything is sent, so a decision is proved to come from that Plane; any other is refused with class `conflict` and code `identity_mismatch`.
+It needs `https://`: grpcio shows a client no peer certificate to check.
 
 ## Credentials
 

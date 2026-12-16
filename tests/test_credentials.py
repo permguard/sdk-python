@@ -386,3 +386,51 @@ def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
         leaf = x509.load_pem_x509_certificates(file.read())[0]
     assert attested.x5t == x5t(leaf.public_bytes(serialization.Encoding.DER))
     assert attested.identifier == ORDERS and 'PRIVATE' not in repr(attested)
+
+
+def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
+    """SDKs (`expect_identifier`): the server's certificate must name `resource` as its one URI SAN,
+    checked before anything is sent, so a decision is proved to come from that Plane."""
+    credentials = _files(planes)
+    with Client(
+        planes.named.url,
+        resource=DATA_PLANE,
+        credentials=credentials,
+        ca_file=planes.authority.ca_file,
+        expect_identifier=True,
+    ) as client:
+        assert client.evaluate(_ask()).decision
+    asks = len(planes.token_asks)
+    for server in (planes.tls, planes.named):
+        other = 'permguard://localhost/global/local/data-plane/dp-02' if server is planes.named else DATA_PLANE
+        seen = len(planes.data_seen.requests)
+        with Client(
+            server.url,
+            resource=other,
+            credentials=credentials,
+            ca_file=planes.authority.ca_file,
+            expect_identifier=True,
+        ) as client:
+            refusal = _refused(lambda client=client: client.evaluate(_ask()))
+        assert (refusal.error_class, refusal.code) == ('conflict', 'identity_mismatch'), refusal.message
+        assert len(planes.data_seen.requests) == seen, 'nothing sent to another Plane'
+    assert len(planes.token_asks) == asks, 'no token asked for a server that is not the Plane'
+    for refused in (
+        lambda: Client(planes.named.url, credentials=credentials, expect_identifier=True),
+        lambda: Client(f'grpcs://localhost:{planes.named.port}', resource=DATA_PLANE, expect_identifier=True),
+    ):
+        assert _refused(refused).code == 'usage'
+
+
+def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Planes) -> None:
+    """Planes work together only inside one partition: a resource outside the Authority Plane's is
+    refused before the credential is presented."""
+    with Client(
+        planes.tls.url,
+        resource='permguard://acme.com/global/eu-west-1/data-plane/dp-01',
+        credentials=_files(planes),
+        ca_file=planes.authority.ca_file,
+    ) as client:
+        refusal = _refused(lambda: client.evaluate(_ask()))
+    assert refusal.code == 'usage' and 'partition' in refusal.message
+    assert not planes.token_asks and not planes.data_seen.requests

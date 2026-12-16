@@ -159,7 +159,7 @@ def test_a_timeout_and_an_unreachable_plane_are_the_same_refusal_on_both_transpo
     closed.close()
     try:
         for scheme in ('http', 'grpc'):
-            for port, code in ((held, 'timeout'), (gone, 'unreachable')):
+            for port, code in ((held, 'timeout'), (gone, 'connect_failed')):
                 with Client(f'{scheme}://127.0.0.1:{port}', timeout=0.5) as client:
                     started = time.monotonic()
                     with pytest.raises(Refusal) as caught:
@@ -227,7 +227,7 @@ def test_a_peer_that_closes_or_speaks_no_tls_is_the_same_refusal_on_both_transpo
                 with pytest.raises(Refusal) as caught:
                     client.evaluate(EvaluateRequest(zone='acme', ledger='documents'))
                 refusal = caught.value
-                assert (endpoint, refusal.error_class, refusal.code) == (endpoint, 'unavailable', 'unreachable')
+                assert (endpoint, refusal.error_class, refusal.code) == (endpoint, 'unavailable', 'connect_failed')
     finally:
         for listener in (closing, plaintext, cut):
             listener.close()

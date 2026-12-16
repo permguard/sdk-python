@@ -20,11 +20,14 @@ import sys
 import tempfile
 from typing import Any, List, Optional, Tuple
 
+from cryptography import x509
+
 from permguard.errors import Refusal
 
 #: The client's own failures, as codes.json names them.
 USAGE = 'usage'
 TLS_CLIENT_CERTIFICATE_REQUIRED = 'tls_client_certificate_required'
+IDENTITY_MISMATCH = 'identity_mismatch'
 
 TLS = 'tls'
 MTLS = 'mtls'
@@ -130,7 +133,7 @@ def probe(
             pass
     except ssl.SSLCertVerificationError as error:
         raise Refusal(
-            Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'{host}:{port} could not be trusted: {error}'
+            Refusal.UNAVAILABLE, Refusal.CONNECT_FAILED, f'{host}:{port} could not be trusted: {error}'
         ) from error
     except (OSError, ssl.SSLError) as error:
         if not (showing.asked and identity is None):
@@ -139,9 +142,29 @@ def probe(
                     Refusal.UNAVAILABLE, Refusal.TIMEOUT, f'{host}:{port} did not answer within {timeout}s'
                 ) from error
             raise Refusal(
-                Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'{host}:{port} could not be reached: {error}'
+                Refusal.UNAVAILABLE, Refusal.CONNECT_FAILED, f'{host}:{port} could not be reached: {error}'
             ) from error
     return showing.listener()
+
+
+def check_identifier(der: Optional[bytes], expected: str, address: str) -> None:
+    """``expect_identifier``: the server's certificate names ``expected`` as its one URI SAN, so what
+    answers is proved to be that Plane, not only a server with a valid certificate for its DNS name;
+    refused ``identity_mismatch`` otherwise."""
+    uris: List[str] = []
+    if der:
+        try:
+            names = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.SubjectAlternativeName)
+            uris = names.value.get_values_for_type(x509.UniformResourceIdentifier)
+        except (ValueError, x509.ExtensionNotFound):
+            uris = []
+    if uris != [expected]:
+        raise Refusal(
+            'conflict',
+            IDENTITY_MISMATCH,
+            f'{address} presents a certificate whose URI SANs are {uris or "none"}, not the one {expected}: '
+            'it is not the Plane named',
+        )
 
 
 def certificate_asked(address: str) -> Refusal:

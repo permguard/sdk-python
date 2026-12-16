@@ -70,6 +70,6 @@ def exchange(
     except socket.timeout as error:
         raise Refusal(Refusal.UNAVAILABLE, Refusal.TIMEOUT, f'{what} did not answer within {timeout}s') from error
     except (OSError, http.client.HTTPException) as error:
-        raise Refusal(Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'{what} could not be reached: {error}') from error
+        raise Refusal(Refusal.UNAVAILABLE, Refusal.CONNECT_FAILED, f'{what} could not be reached: {error}') from error
     finally:
         connection.close()

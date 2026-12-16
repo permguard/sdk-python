@@ -45,6 +45,8 @@ class HTTPTransport:
         headers: Mapping[str, str],
         ca_file: Optional[str],
         authorizer: Optional[Authorizer],
+        *,
+        expected: Optional[str] = None,
     ) -> None:
         if endpoint.path not in ('', '/') or endpoint.params or endpoint.query or endpoint.fragment:
             raise ValueError('HTTP Permguard endpoint must not contain a path, query, or fragment')
@@ -58,6 +60,8 @@ class HTTPTransport:
         self._headers = dict(headers)
         self._ca_file = ca_file
         self._authorizer = authorizer
+        # The identifier the server's certificate must name as its one URI SAN (`expect_identifier`).
+        self._expected = expected
         self._connection: Optional[_Connection] = None
         self._lock = threading.Lock()
 
@@ -98,6 +102,13 @@ class HTTPTransport:
             if showing is not None and showing.asked and attested is None:
                 raise _tls.certificate_asked(self._netloc) from None
             raise
+        if self._expected is not None:
+            # Before anything is sent: no token and no request reaches another Plane.
+            try:
+                _tls.check_identifier(held.sock.getpeercert(binary_form=True), self._expected, self._netloc)
+            except Refusal:
+                held.close()
+                raise
         return _Connection(held, attested, showing.listener() if showing is not None else _tls.TLS)
 
     def _call(
@@ -205,7 +216,7 @@ def _client_failure(error: Exception, timeout: float) -> Exception:
     """
     if isinstance(error, socket.timeout):
         return Refusal(Refusal.UNAVAILABLE, Refusal.TIMEOUT, f'the data plane did not answer within {timeout}s')
-    return Refusal(Refusal.UNAVAILABLE, Refusal.UNREACHABLE, f'the data plane could not be reached: {error}')
+    return Refusal(Refusal.UNAVAILABLE, Refusal.CONNECT_FAILED, f'the data plane could not be reached: {error}')
 
 
 def _refusal(status: int, raw: bytes) -> Refusal:
