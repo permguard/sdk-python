@@ -276,14 +276,16 @@ class ResponseSigning(_message.Message):
     def __init__(self, state: _Optional[str] = ..., validity_seconds: _Optional[int] = ..., clock_skew_seconds: _Optional[int] = ...) -> None: ...
 
 class EventStore(_message.Message):
-    __slots__ = ("zone", "ledger", "profile")
+    __slots__ = ("zone", "ledger", "profile", "tenant")
     ZONE_FIELD_NUMBER: _ClassVar[int]
     LEDGER_FIELD_NUMBER: _ClassVar[int]
     PROFILE_FIELD_NUMBER: _ClassVar[int]
+    TENANT_FIELD_NUMBER: _ClassVar[int]
     zone: str
     ledger: str
     profile: str
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ...) -> None: ...
+    tenant: str
+    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., tenant: _Optional[str] = ...) -> None: ...
 
 class TypedEvent(_message.Message):
     __slots__ = ("type", "data")
