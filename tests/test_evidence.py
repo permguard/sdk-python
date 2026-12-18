@@ -4,6 +4,7 @@
 from permguard import (
     Attestation,
     EvaluateRequest,
+    Evaluation,
     Evidence,
     EvidencePosition,
     ResponseSigning,
@@ -17,6 +18,26 @@ from permguard._wire import (
     response_from_proto,
 )
 from permguard.data.v1 import pdp_pb2
+
+
+def test_an_empty_nonce_profile_and_request_id_are_sent_on_both_transports() -> None:
+    """BUG-0355: an empty nonce, profile or evaluation request id is sent as it is on both transports,
+    so the plane refuses it over gRPC as over HTTP rather than take it for none and answer unsigned."""
+    request = EvaluateRequest(
+        zone='z', ledger='l', profile='', request_nonce='', evaluations=[Evaluation(request_id='')]
+    )
+    # As the plane decodes it.
+    wire = pdp_pb2.EvaluateRequest.FromString(request_to_proto(request).SerializeToString())
+    assert wire.HasField('request_nonce') and wire.request_nonce == ''
+    assert wire.HasField('profile') and wire.profile == ''
+    assert wire.evaluations[0].HasField('request_id')
+    payload = request_to_dict(request)
+    assert (payload['request_nonce'], payload['profile'], payload['evaluations'][0]['request_id']) == ('', '', '')
+
+    absent = request_to_proto(EvaluateRequest(zone='z', ledger='l', evaluations=[Evaluation()]))
+    assert not absent.HasField('request_nonce')
+    assert not absent.HasField('profile')
+    assert not absent.evaluations[0].HasField('request_id')
 
 
 def test_the_nonce_the_attestation_and_the_evidence_travel_on_both_transports() -> None:
@@ -78,9 +99,7 @@ def test_the_discovery_document_is_read_whole_on_both_transports() -> None:
             state='serving',
             stage='v1',
             limits={'max_evaluations': 64},
-            response_signing=pdp_pb2.ResponseSigning(
-                state='optional', validity_seconds=300, clock_skew_seconds=30
-            ),
+            response_signing=pdp_pb2.ResponseSigning(state='optional', validity_seconds=300, clock_skew_seconds=30),
         )
     )
     from_http = configuration_from_dict(
@@ -105,6 +124,4 @@ def test_the_discovery_document_is_read_whole_on_both_transports() -> None:
         None,
     )
     assert from_http.limits == {'max_evaluations': 64}
-    assert from_http.response_signing == ResponseSigning(
-        state='optional', validity_seconds=300, clock_skew_seconds=30
-    )
+    assert from_http.response_signing == ResponseSigning(state='optional', validity_seconds=300, clock_skew_seconds=30)

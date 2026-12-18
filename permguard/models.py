@@ -81,6 +81,9 @@ class EvaluateRequest:
     request_id: Optional[str] = None
     request_nonce: Optional[str] = None
     """Asks for a signed response: base64url without padding, 16 to 64 bytes."""
+    tenant: Optional[str] = None
+    """The tenant the zone belongs to: ``administration``, ``application`` or a UUID in lower case;
+    ``application`` when left out. The zone is looked for among that tenant's alone."""
 
 
 @dataclass

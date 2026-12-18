@@ -89,7 +89,7 @@ class Evaluation(_message.Message):
     def __init__(self, subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Union[PartitionInputs, _Mapping]] = ...) -> None: ...
 
 class EvaluateRequest(_message.Message):
-    __slots__ = ("zone", "ledger", "profile", "subject", "resource", "action", "context", "principal", "evaluations", "evaluations_semantic", "request_id", "partition_inputs", "request_nonce")
+    __slots__ = ("zone", "ledger", "profile", "subject", "resource", "action", "context", "principal", "evaluations", "evaluations_semantic", "request_id", "partition_inputs", "request_nonce", "tenant")
     class PartitionInputsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -110,6 +110,7 @@ class EvaluateRequest(_message.Message):
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     PARTITION_INPUTS_FIELD_NUMBER: _ClassVar[int]
     REQUEST_NONCE_FIELD_NUMBER: _ClassVar[int]
+    TENANT_FIELD_NUMBER: _ClassVar[int]
     zone: str
     ledger: str
     profile: str
@@ -123,7 +124,8 @@ class EvaluateRequest(_message.Message):
     request_id: str
     partition_inputs: _containers.MessageMap[str, PartitionInput]
     request_nonce: str
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., principal: _Optional[_Union[Entity, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[Evaluation, _Mapping]]] = ..., evaluations_semantic: _Optional[_Union[EvaluationsSemantic, str]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Mapping[str, PartitionInput]] = ..., request_nonce: _Optional[str] = ...) -> None: ...
+    tenant: str
+    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., subject: _Optional[_Union[Entity, _Mapping]] = ..., resource: _Optional[_Union[Entity, _Mapping]] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., context: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., principal: _Optional[_Union[Entity, _Mapping]] = ..., evaluations: _Optional[_Iterable[_Union[Evaluation, _Mapping]]] = ..., evaluations_semantic: _Optional[_Union[EvaluationsSemantic, str]] = ..., request_id: _Optional[str] = ..., partition_inputs: _Optional[_Mapping[str, PartitionInput]] = ..., request_nonce: _Optional[str] = ..., tenant: _Optional[str] = ...) -> None: ...
 
 class Reason(_message.Message):
     __slots__ = ("code", "message")
@@ -273,55 +275,17 @@ class ResponseSigning(_message.Message):
     clock_skew_seconds: int
     def __init__(self, state: _Optional[str] = ..., validity_seconds: _Optional[int] = ..., clock_skew_seconds: _Optional[int] = ...) -> None: ...
 
-class GetTemporalSignersRequest(_message.Message):
-    __slots__ = ("zone", "ledger", "from_seq", "until_seq")
-    ZONE_FIELD_NUMBER: _ClassVar[int]
-    LEDGER_FIELD_NUMBER: _ClassVar[int]
-    FROM_SEQ_FIELD_NUMBER: _ClassVar[int]
-    UNTIL_SEQ_FIELD_NUMBER: _ClassVar[int]
-    zone: str
-    ledger: str
-    from_seq: int
-    until_seq: int
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., from_seq: _Optional[int] = ..., until_seq: _Optional[int] = ...) -> None: ...
-
-class TemporalSignerSpan(_message.Message):
-    __slots__ = ("from_seq", "kid", "jwk")
-    FROM_SEQ_FIELD_NUMBER: _ClassVar[int]
-    KID_FIELD_NUMBER: _ClassVar[int]
-    JWK_FIELD_NUMBER: _ClassVar[int]
-    from_seq: int
-    kid: str
-    jwk: bytes
-    def __init__(self, from_seq: _Optional[int] = ..., kid: _Optional[str] = ..., jwk: _Optional[bytes] = ...) -> None: ...
-
-class GetTemporalSignersResponse(_message.Message):
-    __slots__ = ("producer_class", "producer", "instance", "durable_through", "signed_through", "acked_through", "spans")
-    PRODUCER_CLASS_FIELD_NUMBER: _ClassVar[int]
-    PRODUCER_FIELD_NUMBER: _ClassVar[int]
-    INSTANCE_FIELD_NUMBER: _ClassVar[int]
-    DURABLE_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    SIGNED_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    ACKED_THROUGH_FIELD_NUMBER: _ClassVar[int]
-    SPANS_FIELD_NUMBER: _ClassVar[int]
-    producer_class: str
-    producer: str
-    instance: str
-    durable_through: int
-    signed_through: int
-    acked_through: int
-    spans: _containers.RepeatedCompositeFieldContainer[TemporalSignerSpan]
-    def __init__(self, producer_class: _Optional[str] = ..., producer: _Optional[str] = ..., instance: _Optional[str] = ..., durable_through: _Optional[int] = ..., signed_through: _Optional[int] = ..., acked_through: _Optional[int] = ..., spans: _Optional[_Iterable[_Union[TemporalSignerSpan, _Mapping]]] = ...) -> None: ...
-
 class EventStore(_message.Message):
-    __slots__ = ("zone", "ledger", "profile")
+    __slots__ = ("zone", "ledger", "profile", "tenant")
     ZONE_FIELD_NUMBER: _ClassVar[int]
     LEDGER_FIELD_NUMBER: _ClassVar[int]
     PROFILE_FIELD_NUMBER: _ClassVar[int]
+    TENANT_FIELD_NUMBER: _ClassVar[int]
     zone: str
     ledger: str
     profile: str
-    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ...) -> None: ...
+    tenant: str
+    def __init__(self, zone: _Optional[str] = ..., ledger: _Optional[str] = ..., profile: _Optional[str] = ..., tenant: _Optional[str] = ...) -> None: ...
 
 class TypedEvent(_message.Message):
     __slots__ = ("type", "data")

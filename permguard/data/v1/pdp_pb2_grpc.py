@@ -222,11 +222,6 @@ class TemporalPolicyDecisionPointStub(object):
                 request_serializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationRequest.SerializeToString,
                 response_deserializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationResponse.FromString,
                 _registered_method=True)
-        self.GetSigners = channel.unary_unary(
-                '/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners',
-                request_serializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersRequest.SerializeToString,
-                response_deserializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersResponse.FromString,
-                _registered_method=True)
 
 
 class TemporalPolicyDecisionPointServicer(object):
@@ -257,15 +252,6 @@ class TemporalPolicyDecisionPointServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def GetSigners(self, request, context):
-        """This plane's own journal watermarks and signer history for one ledger —
-        which key signed which stretch, public keys included. The same document
-        the HTTP binding serves at `/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers`.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
 
 def add_TemporalPolicyDecisionPointServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -278,11 +264,6 @@ def add_TemporalPolicyDecisionPointServicer_to_server(servicer, server):
                     servicer.GetTemporalConfiguration,
                     request_deserializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationRequest.FromString,
                     response_serializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationResponse.SerializeToString,
-            ),
-            'GetSigners': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetSigners,
-                    request_deserializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersRequest.FromString,
-                    response_serializer=permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -349,33 +330,6 @@ class TemporalPolicyDecisionPoint(object):
             '/permguard.data.v1.TemporalPolicyDecisionPoint/GetTemporalConfiguration',
             permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationRequest.SerializeToString,
             permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalConfigurationResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def GetSigners(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners',
-            permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersRequest.SerializeToString,
-            permguard_dot_data_dot_v1_dot_pdp__pb2.GetTemporalSignersResponse.FromString,
             options,
             channel_credentials,
             insecure,

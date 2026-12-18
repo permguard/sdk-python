@@ -39,7 +39,10 @@ classifiers = [
 ]
 # Lower bounds only: a newer Python takes the first grpcio release with a wheel for it (Python 3.14
 # needs grpcio 1.75 or newer), and pip keeps an older one for Python 3.8 (BUG-0314).
+# cryptography reads the attestation's certificate and key and signs the DPoP proofs: X.509 and
+# ECDSA, Ed25519 and RSA signatures the standard library does not carry.
 dependencies = [
+  "cryptography>=42",
   "grpcio>=1.70.0",
   "protobuf>=5.29.3,<7"
 ]
@@ -166,6 +169,9 @@ ban-relative-imports = "all"
 "examples/**/*" = ["T201", "EM102"]
 # Tests can use magic values, assertions, and relative imports
 "tests/**/*" = ["N802", "PLR2004", "S101", "TID252"]
+# A grammar counts segments, and a wire format reads bytes: their numbers are the format's own.
+"permguard/identifiers.py" = ["PLR2004"]
+"permguard/_workload_api.py" = ["PLR2004"]
 "e2e/**/*" = ["N802", "PLR2004", "S101", "TID252"]
 
 [tool.coverage.run]

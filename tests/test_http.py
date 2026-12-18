@@ -15,10 +15,14 @@ from permguard._http_transport import _http_class
 
 class Handler(BaseHTTPRequestHandler):
     seen: ClassVar[Dict[str, Any]] = {}
+    headers_seen: ClassVar[Dict[str, str]] = {}
+    path_seen: ClassVar[str] = ''
 
     def do_POST(self) -> None:
+        Handler.path_seen = self.path
         length = int(self.headers.get('Content-Length', '0'))
         Handler.seen = json.loads(self.rfile.read(length))
+        Handler.headers_seen = {name.lower(): value for name, value in self.headers.items()}
         ledger = Handler.seen.get('ledger')
         if ledger == 'slow':
             time.sleep(1.5)
@@ -99,9 +103,12 @@ def http_endpoint() -> Iterator[Tuple[str, ThreadingHTTPServer]]:
 
 def test_http_native_contract(http_endpoint: Tuple[str, ThreadingHTTPServer]) -> None:
     endpoint, _ = http_endpoint
-    with Client(endpoint, headers={'Authorization': 'Bearer test'}) as client:
+    with Client(endpoint, headers={'X-Request-Id': 'correlation-1'}) as client:
         response = client.evaluate(EvaluateRequest(zone='acme', ledger='documents', request_id='r1'))
         configuration = client.get_configuration()
+
+    assert Handler.headers_seen['x-request-id'] == 'correlation-1'
+    assert 'authorization' not in Handler.headers_seen
 
     assert response.decision is False
     assert response.request_id == 'r1'
@@ -125,6 +132,27 @@ def test_http_fallback_and_endpoint_validation_match_shared_contract() -> None:
     assert _http_class(409) == 'conflict'
     with pytest.raises(ValueError, match='embedded credentials'):
         Client('http://user:secret@pdp.example')
+
+
+def test_an_http_endpoint_path_is_where_its_calls_go(http_endpoint: Tuple[str, ThreadingHTTPServer]) -> None:
+    """An HTTP endpoint may name the path a gateway serves the Data Plane under: every call goes
+    below it, its trailing ``/`` left out. A gRPC endpoint names none, and neither names a query."""
+    endpoint, _ = http_endpoint
+    with Client(endpoint + '/billing/') as client:
+        assert client.evaluate(EvaluateRequest(zone='acme', ledger='documents')).decision is False
+    assert Handler.path_seen == '/billing/access/v1/evaluation'
+    with pytest.raises(ValueError, match='path'):
+        Client('grpc://127.0.0.1:7443/billing')
+    with pytest.raises(ValueError, match='query'):
+        Client('https://127.0.0.1:7443/billing?x=1')
+
+
+@pytest.mark.parametrize('name', ['Authorization', 'authorization', 'DPoP'])
+def test_a_credential_is_never_a_static_header(name: str) -> None:
+    """One credential per client: a token is given as credentials, never beside them as a header."""
+    with pytest.raises(Refusal) as caught:
+        Client('https://pdp.example', headers={name: 'Bearer test'})
+    assert (caught.value.error_class, caught.value.code) == ('validation', 'usage')
 
 
 def test_http_per_call_timeout_holds_on_a_reused_connection(
@@ -161,5 +189,7 @@ def test_http_error_body_that_is_not_json_is_a_refusal(
             client.evaluate(EvaluateRequest(zone='acme', ledger='empty-401'))
         assert caught.value.http_status == 401
         assert caught.value.error_class == 'authorization'
-        with pytest.raises(RuntimeError, match='decode Permguard HTTP response'):
+        # A success that does not read is malformed_response, class unavailable, in every SDK.
+        with pytest.raises(Refusal) as caught:
             client.evaluate(EvaluateRequest(zone='acme', ledger='not-json'))
+        assert (caught.value.error_class, caught.value.code) == ('unavailable', 'malformed_response')

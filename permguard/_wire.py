@@ -41,6 +41,7 @@ def request_to_dict(request: EvaluateRequest) -> Dict[str, Any]:
 
     _check_request(request)
     payload: Dict[str, Any] = {'zone': request.zone, 'ledger': request.ledger}
+    _put(payload, 'tenant', request.tenant)
     _put(payload, 'profile', request.profile)
     _put(payload, 'subject', _entity_to_dict(request.subject))
     _put(payload, 'resource', _entity_to_dict(request.resource))
@@ -101,9 +102,12 @@ def request_to_proto(request: EvaluateRequest) -> pdp_pb2.EvaluateRequest:
     _check_request(request)
     semantic = _semantic_to_proto(request.options)
     return pdp_pb2.EvaluateRequest(
+        tenant=request.tenant or '',
         zone=request.zone,
         ledger=request.ledger,
-        profile=request.profile or '',
+        # A set profile or nonce is sent even when empty, as over HTTP: the plane refuses an empty one
+        # rather than take it for none (BUG-0355).
+        profile=request.profile,
         subject=_entity_to_proto(request.subject),
         resource=_entity_to_proto(request.resource),
         action=_action_to_proto(request.action),
@@ -113,7 +117,7 @@ def request_to_proto(request: EvaluateRequest) -> pdp_pb2.EvaluateRequest:
         evaluations_semantic=semantic,
         request_id=request.request_id or '',
         partition_inputs=_inputs_to_proto(request.partition_inputs),
-        request_nonce=request.request_nonce or '',
+        request_nonce=request.request_nonce,
     )
 
 
@@ -123,13 +127,15 @@ def response_from_proto(response: pdp_pb2.EvaluateResponse) -> EvaluateResponse:
         request_id=response.request_id or None,
         context=_context_from_proto(response.context) if response.HasField('context') else None,
         evaluations=[_decision_from_proto(item) for item in response.evaluations],
-        attestation=Attestation(
-            protected=response.attestation.protected,
-            payload=response.attestation.payload,
-            signature=response.attestation.signature,
-        )
-        if response.HasField('attestation')
-        else None,
+        attestation=(
+            Attestation(
+                protected=response.attestation.protected,
+                payload=response.attestation.payload,
+                signature=response.attestation.signature,
+            )
+            if response.HasField('attestation')
+            else None
+        ),
     )
 
 
@@ -251,7 +257,7 @@ def _evaluation_to_proto(evaluation: Evaluation) -> pdp_pb2.Evaluation:
         resource=_entity_to_proto(evaluation.resource),
         action=_action_to_proto(evaluation.action),
         context=_struct_to_proto(evaluation.context),
-        request_id=evaluation.request_id or '',
+        request_id=evaluation.request_id,
     )
     if evaluation.partition_inputs is not None:
         result.partition_inputs.CopyFrom(pdp_pb2.PartitionInputs(inputs=_inputs_to_proto(evaluation.partition_inputs)))
@@ -301,13 +307,15 @@ def _evidence_from_dict(payload: Any) -> Optional[Evidence]:
         mode=str(payload.get('mode', '')),
         status=str(payload.get('status', '')),
         record_id=_optional_text(payload.get('record_id')),
-        position=EvidencePosition(
-            host_id=str(position.get('host_id', '')),
-            run=str(position.get('run', '')),
-            sequence=str(position.get('sequence', '')),
-        )
-        if isinstance(position, Mapping)
-        else None,
+        position=(
+            EvidencePosition(
+                host_id=str(position.get('host_id', '')),
+                run=str(position.get('run', '')),
+                sequence=str(position.get('sequence', '')),
+            )
+            if isinstance(position, Mapping)
+            else None
+        ),
     )
 
 
@@ -365,13 +373,15 @@ def _evidence_from_proto(evidence: pdp_pb2.Evidence) -> Evidence:
         mode=evidence.mode,
         status=evidence.status,
         record_id=evidence.record_id if evidence.HasField('record_id') else None,
-        position=EvidencePosition(
-            host_id=evidence.position.host_id,
-            run=evidence.position.run,
-            sequence=evidence.position.sequence,
-        )
-        if evidence.HasField('position')
-        else None,
+        position=(
+            EvidencePosition(
+                host_id=evidence.position.host_id,
+                run=evidence.position.run,
+                sequence=evidence.position.sequence,
+            )
+            if evidence.HasField('position')
+            else None
+        ),
     )
 
 
