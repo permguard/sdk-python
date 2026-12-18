@@ -77,17 +77,56 @@ require pip-licenses "pip install pip-licenses"
 require jq "https://jqlang.github.io/jq/"
 
 # `pip-licenses` reports what is installed in the current environment, so the package and its
-# dependencies have to be installed first (`pip install .`). Its own tooling is filtered out
-# below, along with this distribution.
+# dependencies have to be installed first (`pip install .`). The environment also holds what is not
+# this distribution's: the reporter and its own dependencies, and whatever the interpreter ships
+# with, such as the `setuptools` a Python 3.11 installation carries. So only the distributions this
+# one requires, transitively and under this interpreter's markers, are kept: the closure is read
+# from the installed metadata, the same metadata the build resolved.
+closure="$(
+    python3 - <<'PYTHON'
+import re
+from importlib import metadata
+
+try:
+    from packaging.requirements import Requirement
+except ImportError:
+    from pip._vendor.packaging.requirements import Requirement
+
+
+def normalized(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+seen = set()
+pending = [("permguard", frozenset())]
+while pending:
+    name, extras = pending.pop()
+    key = (normalized(name), extras)
+    if key in seen:
+        continue
+    seen.add(key)
+    for line in metadata.distribution(name).requires or []:
+        requirement = Requirement(line)
+        if requirement.marker is not None and not any(
+            requirement.marker.evaluate({"extra": extra}) for extra in (extras | {""})
+        ):
+            continue
+        pending.append((requirement.name, frozenset(requirement.extras)))
+
+for name in sorted({name for name, _ in seen} - {"permguard"}):
+    print(name)
+PYTHON
+)"
+
 collected="$(
     pip-licenses --format=json --with-urls 2>/dev/null \
-        | jq -r '
+        | jq -r --arg closure "${closure}" '
+            ($closure | split("\n") | map(select(. != ""))) as $required
             # Bound first: inside the array literal below, a bare `.Name` would be read against
             # that array rather than against the distribution.
-            .[]
+            | .[]
             | . as $dist
-            | select($dist.Name != "permguard")
-            | select(["pip-licenses", "prettytable", "wcwidth"] | index($dist.Name) | not)
+            | select($required | index($dist.Name | ascii_downcase | gsub("[-_.]+"; "-")))
             | [$dist.Name, $dist.Version, ($dist.License // ""), ($dist.URL // "")]
             | @tsv
         '
