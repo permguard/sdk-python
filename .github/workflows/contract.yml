@@ -35,13 +35,14 @@ jobs:
       - run: python -m pip install -e . "pytest==8.4.2"
       - name: The pin
         run: echo "PIN=$(tr -d '[:space:]' < PERMGUARD_CONTRACT)" >> "$GITHUB_ENV"
-      # A commit has no release: its all-in-one and CLI are built from it.
+      # A commit has no release: its all-in-one and CLI are built from it. Its source is checked out
+      # beside the SDK, never at `permguard/`, which is the SDK's own package.
       - if: ${{ !startsWith(env.PIN, 'v') }}
         uses: actions/checkout@v4
         with:
           repository: permguard/permguard
           ref: ${{ env.PIN }}
-          path: permguard
+          path: permguard-server
       - if: ${{ !startsWith(env.PIN, 'v') }}
         uses: dtolnay/rust-toolchain@master
         with:
@@ -52,7 +53,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - if: ${{ !startsWith(env.PIN, 'v') }}
         name: The pinned commit, built
-        working-directory: permguard
+        working-directory: permguard-server
         run: |
           cargo build --release -p permguard-all-in-one -p permguard-cli
           echo "E2E_PERMGUARD_BIN=$PWD/target/release" >> "$GITHUB_ENV"
