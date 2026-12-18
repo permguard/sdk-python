@@ -52,18 +52,21 @@ def key_pem(key: ec.EllipticCurvePrivateKey) -> bytes:
 class Authority:
     """A CA that signs servers for ``localhost`` and attestations with URI SANs."""
 
-    def __init__(self, directory: str) -> None:
+    def __init__(self, directory: str, constraints: Optional[x509.NameConstraints] = None) -> None:
+        """``constraints``, when given, are the CA's critical name constraints."""
         self.directory = directory
         self.key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'permguard test CA')])
-        self.certificate = (
+        builder = (
             self._builder(name, self.key.public_key(), _now() + dt.timedelta(days=1))
             .issuer_name(name)
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
             .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self.key.public_key()), critical=False)
-            .sign(self.key, hashes.SHA256())
         )
+        if constraints is not None:
+            builder = builder.add_extension(constraints, critical=True)
+        self.certificate = builder.sign(self.key, hashes.SHA256())
         self.ca_file = self.write('ca.pem', pem(self.certificate))
         self.server = self.issue(dns='localhost')
 

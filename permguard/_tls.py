@@ -21,6 +21,7 @@ import tempfile
 from typing import Any, List, Optional, Tuple
 
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from permguard.errors import Refusal
 
@@ -64,7 +65,7 @@ def context(
     """A client context that trusts the server by its DNS name, under ``ca_file`` or the system's
     authorities, offers ``identity`` (a certificate chain and its key, PEM) when one is given, and
     records the handshake in ``showing``."""
-    held = ssl.create_default_context(cafile=ca_file)
+    held = ssl.create_default_context(cadata=None if ca_file is None else authorities(ca_file))
     held.minimum_version = ssl.TLSVersion.TLSv1_2
     if alpn:
         held.set_alpn_protocols(alpn)
@@ -80,6 +81,52 @@ def context(
             )
         held._msg_callback = _record(showing)  # type: ignore[attr-defined]
     return held
+
+
+def authorities(ca_file: str) -> str:
+    """The authorities of ``ca_file``, PEM, read now: every certificate it holds must read, and an
+    authority that constrains URI names is refused, naming the DNS form to use (``req1-iam-community.md``
+    Attestation, 1. Create the CA, as the server's own check). A TLS client refuses every certificate
+    with a URI SAN under a URI subtree, so no Plane serving its attestation could be reached: the
+    constraint is never stripped, and verification never skipped."""
+    try:
+        with open(ca_file, 'rb') as file:
+            data = file.read()
+    except OSError as error:
+        raise Refusal('validation', USAGE, f'the CA file {ca_file} cannot be read: {error}') from error
+    if b'-----BEGIN CERTIFICATE-----' not in data:
+        raise Refusal('validation', USAGE, f'the CA file {ca_file} holds no PEM certificate')
+    try:
+        certificates = x509.load_pem_x509_certificates(data)
+    except ValueError as error:
+        raise Refusal(
+            'validation', USAGE, f'the CA file {ca_file} holds a certificate that does not read: {error}'
+        ) from error
+    for certificate in certificates:
+        check_no_uri_subtree(ca_file, certificate)
+    return ''.join(certificate.public_bytes(serialization.Encoding.PEM).decode('ascii') for certificate in certificates)
+
+
+def check_no_uri_subtree(ca_file: str, certificate: x509.Certificate) -> None:
+    """Refuses ``certificate`` when its name constraints state a URI subtree, permitted or excluded."""
+    subject = certificate.subject.rfc4514_string()
+    try:
+        constraints = certificate.extensions.get_extension_for_class(x509.NameConstraints).value
+    except x509.ExtensionNotFound:
+        return
+    except ValueError as error:
+        raise Refusal(
+            'validation', USAGE, f'the CA file {ca_file}: the name constraints of `{subject}` do not read: {error}'
+        ) from error
+    subtrees = list(constraints.permitted_subtrees or []) + list(constraints.excluded_subtrees or [])
+    if any(isinstance(name, x509.UniformResourceIdentifier) for name in subtrees):
+        raise Refusal(
+            'validation',
+            USAGE,
+            f'the CA file {ca_file}: `{subject}` constrains URI names, which TLS clients cannot verify: every '
+            'certificate with a URI SAN under it is refused, so no Plane serving its attestation could be reached; '
+            'limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`',
+        )
 
 
 def load_identity(held: ssl.SSLContext, chain_pem: bytes, key_pem: bytes) -> None:

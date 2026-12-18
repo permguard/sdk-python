@@ -7,6 +7,7 @@ from types import TracebackType
 from typing import Mapping, Optional, Type
 from urllib.parse import urlparse
 
+from permguard import _tls
 from permguard._files import usage
 from permguard._grpc_transport import GRPCTransport
 from permguard._http_transport import HTTPTransport
@@ -67,6 +68,10 @@ class Client:
                 # grpcio does its TLS itself and shows a client no peer certificate: a check on a
                 # handshake of the SDK's own would not prove the channel's connection.
                 raise usage('expect_identifier is checked on the connection itself: an https:// endpoint')
+        if ca_file is not None:
+            # Read now, so a CA file that does not read or that constrains URI names is refused
+            # before any connection; every connection reads it again.
+            _tls.authorities(ca_file)
         authorizer: Optional[Authorizer] = None
         if credentials is not None:
             if scheme not in ('https', 'grpcs'):

@@ -192,6 +192,8 @@ Every call also takes its own `timeout`.
 `get_configuration` reads the data plane's discovery document.
 The client reuses its HTTP connection or gRPC channel: use it as a context manager, or call `close()`.
 A server is trusted by its DNS name, under `ca_file` or the system's authorities.
+`ca_file` refuses, with `usage` when the client is built, a file holding a certificate that does not read or an authority whose name constraints state a URI subtree, permitted or excluded.
+TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an attestation CA.
 With `expect_identifier=True` its certificate must also name `resource` as its one URI SAN, checked on the connection before anything is sent, so a decision is proved to come from that Plane; any other is refused with class `conflict` and code `identity_mismatch`.
 It needs `https://`: grpcio does its TLS itself and shows a client no peer certificate, so over `grpcs://` it is refused, `usage`, rather than checked on a handshake other than the channel's.
 The client connects to every Plane itself and reads no proxy from the environment (`HTTPS_PROXY`, `HTTP_PROXY`, `grpc_proxy`): a connection is what its listener's profile, its attestation and its DPoP nonce belong to.

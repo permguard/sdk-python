@@ -394,6 +394,42 @@ def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
     assert attested.identifier == ORDERS and 'PRIVATE' not in repr(attested)
 
 
+def test_a_ca_file_that_constrains_uri_names_is_refused(tmp_path: Any) -> None:
+    """Attestation, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI
+    names, permitted or excluded, is refused before any connection, naming the file and the DNS form;
+    a CA constrained to DNS names is trusted as any other, and a call goes through it."""
+    uri = [x509.UniformResourceIdentifier('acme.com')]
+    for index, constraints in enumerate((x509.NameConstraints(uri, None), x509.NameConstraints(None, uri))):
+        directory = tmp_path / f'uri-{index}'
+        directory.mkdir()
+        constrained = Authority(str(directory), constraints)
+        for endpoint in ('https://localhost:7443', 'grpcs://localhost:7443'):
+            refusal = _refused(lambda endpoint=endpoint, ca=constrained.ca_file: Client(endpoint, ca_file=ca))
+            assert refusal.code == 'usage'
+            for says in (constrained.ca_file, 'constrains URI names', 'DNS:<domain>'):
+                assert says in refusal.message, refusal.message
+    unreadable = tmp_path / 'unreadable.pem'
+    unreadable.write_bytes(b'-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n')
+    assert _refused(lambda: Client('https://localhost:7443', ca_file=str(unreadable))).code == 'usage'
+    directory = tmp_path / 'dns'
+    directory.mkdir()
+    # The listener's certificate names `localhost`, inside the DNS subtree, and the Data Plane's
+    # identifier as its URI SAN, which a DNS subtree leaves alone: proved with expect_identifier.
+    planes = Planes(Authority(str(directory), x509.NameConstraints([x509.DNSName('localhost')], None)))
+    try:
+        with Client(
+            planes.named.url,
+            resource=DATA_PLANE,
+            credentials=_files(planes),
+            ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
+            expect_identifier=True,
+        ) as client:
+            assert client.evaluate(_ask()).decision
+    finally:
+        planes.close()
+
+
 def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
     """SDKs (`expect_identifier`): the server's certificate must name `resource` as its one URI SAN,
     checked before anything is sent, so a decision is proved to come from that Plane."""

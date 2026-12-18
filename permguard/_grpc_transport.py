@@ -70,8 +70,7 @@ class GRPCTransport:
         self._ca_file = ca_file
         self._root: Optional[bytes] = None
         if ca_file is not None:
-            with open(ca_file, 'rb') as file:
-                self._root = file.read()
+            self._root = _tls.authorities(ca_file).encode('ascii')
         self._authorizer = authorizer
         self._metadata: Sequence[Tuple[str, str]] = tuple((name.lower(), value) for name, value in headers.items())
         self._lock = threading.Lock()
