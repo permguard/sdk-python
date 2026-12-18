@@ -48,14 +48,17 @@ class HTTPTransport:
         *,
         expected: Optional[str] = None,
     ) -> None:
-        if endpoint.path not in ('', '/') or endpoint.params or endpoint.query or endpoint.fragment:
-            raise ValueError('HTTP Permguard endpoint must not contain a path, query, or fragment')
+        if endpoint.params or endpoint.query or endpoint.fragment:
+            raise ValueError('HTTP Permguard endpoint must not contain a query or fragment')
         if endpoint.hostname is None:
             raise ValueError('HTTP Permguard endpoint requires a host')
         self._scheme = endpoint.scheme.lower()
         self._host = endpoint.hostname
         self._port = endpoint.port
         self._netloc = endpoint.netloc.lower()
+        # The path a gateway serves the Data Plane under, its `public_url`, without its trailing `/`:
+        # every call goes below it.
+        self._prefix = endpoint.path.rstrip('/')
         self._timeout = timeout
         self._headers = dict(headers)
         self._ca_file = ca_file
@@ -110,6 +113,11 @@ class HTTPTransport:
                 held.close()
                 raise
         return _Connection(held, attested, showing.listener() if showing is not None else _tls.TLS)
+
+    def _url(self, path: str) -> str:
+        """The URL of the call to ``path``, the one its DPoP proof's ``htu`` names: the endpoint, its
+        path included, then the operation's path."""
+        return f'https://{self._netloc}{self._prefix}{path}'
 
     def _call(
         self,
@@ -172,7 +180,7 @@ class HTTPTransport:
                     headers['Content-Type'] = 'application/json'
                 proving = False
                 if self._authorizer is not None:
-                    url = f'https://{self._netloc}{path}'
+                    url = self._url(path)
                     for name, value in self._authorizer.headers(
                         connection.listener,
                         connection.attested,
@@ -183,7 +191,7 @@ class HTTPTransport:
                     ):
                         headers[name] = value
                         proving |= name == 'DPoP'
-                connection.held.request(method, path, body=body, headers=headers)
+                connection.held.request(method, self._prefix + path, body=body, headers=headers)
                 response = connection.held.getresponse()
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) <= MAX_RESPONSE_BYTES and response.length:

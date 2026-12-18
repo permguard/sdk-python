@@ -229,7 +229,7 @@ class Authorizer:
             pair = f'{quote(access, safe="")}:{quote(secret, safe="")}'
             basic = 'Basic ' + base64.b64encode(pair.encode('utf-8')).decode('ascii')
         proof_key = self._proof_key(attested) if profile == DPOP else None
-        url = authority.url + TOKEN_PATH
+        url = token_url(authority.url)
 
         def headers(nonce: Optional[str]) -> List[Tuple[str, str]]:
             sent = [('Content-Type', 'application/x-www-form-urlencoded')]
@@ -316,3 +316,9 @@ def _token_refusal(answer: _https.Answer, attested: Optional[Attested]) -> Refus
         )
     error_class = {400: 'validation', 401: 'authorization', 403: 'authorization'}.get(answer.status, 'unavailable')
     return Refusal(error_class, code, description or 'the Authority Plane issued no token', http_status=answer.status)
+
+
+def token_url(authority: str) -> str:
+    """The Authority Plane's token endpoint at ``authority``: the URL a token request's DPoP proof
+    names."""
+    return authority.rstrip('/') + TOKEN_PATH

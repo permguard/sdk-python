@@ -16,8 +16,10 @@ from permguard._http_transport import _http_class
 class Handler(BaseHTTPRequestHandler):
     seen: ClassVar[Dict[str, Any]] = {}
     headers_seen: ClassVar[Dict[str, str]] = {}
+    path_seen: ClassVar[str] = ''
 
     def do_POST(self) -> None:
+        Handler.path_seen = self.path
         length = int(self.headers.get('Content-Length', '0'))
         Handler.seen = json.loads(self.rfile.read(length))
         Handler.headers_seen = {name.lower(): value for name, value in self.headers.items()}
@@ -130,6 +132,19 @@ def test_http_fallback_and_endpoint_validation_match_shared_contract() -> None:
     assert _http_class(409) == 'conflict'
     with pytest.raises(ValueError, match='embedded credentials'):
         Client('http://user:secret@pdp.example')
+
+
+def test_an_http_endpoint_path_is_where_its_calls_go(http_endpoint: Tuple[str, ThreadingHTTPServer]) -> None:
+    """An HTTP endpoint may name the path a gateway serves the Data Plane under: every call goes
+    below it, its trailing ``/`` left out. A gRPC endpoint names none, and neither names a query."""
+    endpoint, _ = http_endpoint
+    with Client(endpoint + '/billing/') as client:
+        assert client.evaluate(EvaluateRequest(zone='acme', ledger='documents')).decision is False
+    assert Handler.path_seen == '/billing/access/v1/evaluation'
+    with pytest.raises(ValueError, match='path'):
+        Client('grpc://127.0.0.1:7443/billing')
+    with pytest.raises(ValueError, match='query'):
+        Client('https://127.0.0.1:7443/billing?x=1')
 
 
 @pytest.mark.parametrize('name', ['Authorization', 'authorization', 'DPoP'])

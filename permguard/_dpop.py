@@ -29,6 +29,10 @@ _Key = Union[ec.EllipticCurvePrivateKey, ed25519.Ed25519PrivateKey, rsa.RSAPriva
 _CURVES = {'secp256r1': ('P-256', 'ES256', hashes.SHA256(), 32), 'secp384r1': ('P-384', 'ES384', hashes.SHA384(), 48)}
 
 
+#: RFC 7638's required members of each key type a proof may carry, in lexicographic order.
+_THUMBPRINT_MEMBERS = {'EC': ('crv', 'kty', 'x', 'y'), 'OKP': ('crv', 'kty', 'x'), 'RSA': ('e', 'kty', 'n')}
+
+
 def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
 
@@ -40,7 +44,9 @@ def _json(value: Dict[str, Any]) -> bytes:
 def thumbprint(jwk: Dict[str, str]) -> str:
     """The RFC 7638 thumbprint of a public JWK: the SHA-256 of its required members, in that order
     and without spaces, in unpadded base64url."""
-    members = {'EC': ('crv', 'kty', 'x', 'y'), 'OKP': ('crv', 'kty', 'x'), 'RSA': ('e', 'kty', 'n')}[jwk['kty']]
+    members = _THUMBPRINT_MEMBERS.get(jwk.get('kty', ''))
+    if members is None:
+        raise ValueError(f"a key of type {jwk.get('kty')!r} has no thumbprint: a proof's key is EC, OKP or RSA")
     return b64url(hashlib.sha256(_json({name: jwk[name] for name in members})).digest())
 
 
@@ -107,16 +113,24 @@ class ProofKey:
 
     def proof(self, method: str, url: str, *, token: Optional[str] = None, nonce: Optional[str] = None) -> str:
         """A proof for one request of ``method`` to ``url``, its query and fragment left out."""
+        return self._proof(
+            method, url, token=token, nonce=nonce, jti=b64url(secrets.token_bytes(16)), iat=int(time.time())
+        )
+
+    def _proof(self, method: str, url: str, *, token: Optional[str], nonce: Optional[str], jti: str, iat: int) -> str:
+        """``proof`` with its ``jti`` and ``iat`` given: what the DPoP vectors fix. The header and the
+        claims are written in the order of the specification's example, so an Ed25519 proof is
+        the vectors' to the byte."""
         claims: Dict[str, Any] = {
-            'jti': b64url(secrets.token_bytes(16)),
+            'jti': jti,
             'htm': method,
             'htu': url.split('?', 1)[0].split('#', 1)[0],
-            'iat': int(time.time()),
+            'iat': iat,
         }
-        if token is not None:
-            claims['ath'] = token_hash(token)
         if nonce is not None:
             claims['nonce'] = nonce
+        if token is not None:
+            claims['ath'] = token_hash(token)
         header = {'typ': PROOF_TYPE, 'alg': self.alg, 'jwk': self.jwk}
         signing = b64url(_json(header)) + '.' + b64url(_json(claims))
         return signing + '.' + b64url(self._sign(signing.encode('ascii')))

@@ -31,6 +31,12 @@ T = TypeVar('T')
 NO_PROXY = [('grpc.enable_http_proxy', 0)]
 
 
+def grpc_url(target: str, path: str) -> str:
+    """The URL a gRPC call's DPoP proof names, the Planes' gRPC profile of RFC 9449:
+    ``https://<host>:<port>/<service>/<method>``."""
+    return f'https://{target.lower()}{path}'
+
+
 class _Channel:
     """One channel, what the listener's handshake told and the nonce its replica gave last: a gRPC
     channel stays on one replica, and pays the nonce's round trip once."""
@@ -132,7 +138,7 @@ class GRPCTransport:
         timeout: Optional[float],
     ) -> Any:
         channel = self._open()
-        url = f'https://{self._target.lower()}{_SERVICE}{method}'
+        url = grpc_url(self._target, _SERVICE + method)
         retried = False
         while True:
             metadata: List[Tuple[str, str]] = list(self._metadata)
