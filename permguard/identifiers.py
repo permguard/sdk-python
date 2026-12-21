@@ -49,6 +49,8 @@ KINDS = {
     'host': 'always',
     'application': 'always',
     'tenant-plane': 'never',
+    # An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
+    'infrastructure-host': 'always',
 }
 PRINCIPALS = ('identity', 'service-account')
 #: The tenants every Permguard has; any other is a UUID.
@@ -118,7 +120,7 @@ def _identifier_of(org: str, segments: List[str]) -> Identifier:
         _check(naming != 'always')
     else:
         _check(len(tail) == 1 and naming != 'never' and _is_name(tail[0]))
-        if kind == 'host':
+        if kind in ('host', 'infrastructure-host'):
             _check(_matches(_UUID, tail[0]))
         name = tail[0]
     return Identifier._read(
