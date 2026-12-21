@@ -26,6 +26,16 @@ MAX_RESPONSE_BYTES = 16 << 20
 USE_DPOP_NONCE = 'use_dpop_nonce'
 
 
+# What a connection the server has closed gives when a request is written to it or its answer read:
+# no answer at all. `RemoteDisconnected` is a `ConnectionResetError`, named for who reads this.
+_CLOSED_BEFORE_ANSWER = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, http.client.RemoteDisconnected)
+
+
+class _StaleConnection(Exception):
+    """The connection kept from an earlier call was closed by the server before this request got
+    any answer: the request is sent again, once, on a new connection."""
+
+
 class _Connection:
     """One connection, what its handshake showed and told, and the nonce the replica it reaches
     gave last: a nonce is kept per connection, never carried to another."""
@@ -154,74 +164,97 @@ class HTTPTransport:
         return decoded
 
     def _exchange(self, method: str, path: str, body: Optional[bytes], timeout: float) -> Tuple[int, bytes]:
-        """One request, and once more on the same connection when the replica asks a nonce."""
+        """One request, and once more on the same connection when the replica asks a nonce.
+
+        A connection kept open from an earlier call may have been closed by the server since, its
+        idle timeout passed: that shows only when the request is written to it or its answer read,
+        with no answer at all. The request is then sent once more, on a new connection. The server
+        gave no answer, so the question is asked again, never an answer replaced; a connection made
+        for this call is never retried.
+        """
         try:
-            if self._connection is not None and self._authorizer is not None:
-                # A certificate replaced or an SVID rotated is shown on a new connection, with a new
-                # token: no connection shows a certificate its token does not name.
-                current = self._authorizer.attested()
-                shown = self._connection.attested
-                if current is not None and shown is not None and current.digest != shown.digest:
-                    self._drop()
-            if self._connection is None:
-                self._connection = self._connect(timeout)
-            else:
-                # Each call's own timeout, on a connection kept open too: `HTTPConnection.timeout`
-                # is read only when it connects, so the open socket is given it as well (BUG-0276).
-                self._connection.held.timeout = timeout
-                if self._connection.held.sock is not None:
-                    self._connection.held.sock.settimeout(timeout)
-            connection = self._connection
-            retried = False
-            while True:
-                headers = dict(self._headers)
-                headers['Accept'] = 'application/json'
-                if body is not None:
-                    headers['Content-Type'] = 'application/json'
-                proving = False
-                if self._authorizer is not None:
-                    url = self._url(path)
-                    for name, value in self._authorizer.headers(
-                        connection.listener,
-                        connection.attested,
-                        method=method,
-                        url=url,
-                        nonce=connection.nonce,
-                        address=self._netloc,
-                    ):
-                        headers[name] = value
-                        proving |= name == 'DPoP'
-                connection.held.request(method, self._prefix + path, body=body, headers=headers)
-                response = connection.held.getresponse()
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) <= MAX_RESPONSE_BYTES and response.length:
-                    # The connection closed before the length the answer announced.
-                    raise http.client.IncompleteRead(raw, response.length)
-                given = response.getheader('DPoP-Nonce')
-                if proving and given:
-                    connection.nonce = given
-                if response.will_close:
-                    # The server closes it: a nonce, and a retry with it, never go to another.
-                    self._drop()
-                elif (
-                    proving
-                    and not retried
-                    and response.status == HTTPStatus.UNAUTHORIZED
-                    and given
-                    and USE_DPOP_NONCE in (response.getheader('WWW-Authenticate') or '')
-                ):
-                    # Signed again with the replica's nonce, once: a second refusal is the answer.
-                    retried = True
-                    continue
-                if response.status == HTTPStatus.UNAUTHORIZED and self._authorizer is not None:
-                    self._authorizer.refused()
-                return response.status, raw
+            try:
+                return self._attempt(method, path, body, timeout)
+            except _StaleConnection:
+                self._drop()
+            return self._attempt(method, path, body, timeout)
         except (OSError, http.client.HTTPException) as error:
             self._drop()
             raise _client_failure(error, timeout) from error
         except Refusal:
             self._drop()
             raise
+
+    def _attempt(self, method: str, path: str, body: Optional[bytes], timeout: float) -> Tuple[int, bytes]:
+        """One request on the connection kept open, or on a new one; :class:`_StaleConnection` when
+        the kept one turns out closed before any answer."""
+        if self._connection is not None and self._authorizer is not None:
+            # A certificate replaced or an SVID rotated is shown on a new connection, with a new
+            # token: no connection shows a certificate its token does not name.
+            current = self._authorizer.attested()
+            shown = self._connection.attested
+            if current is not None and shown is not None and current.digest != shown.digest:
+                self._drop()
+        # A connection kept from an earlier call, which the server may have closed since.
+        kept = self._connection is not None
+        if self._connection is None:
+            self._connection = self._connect(timeout)
+        else:
+            # Each call's own timeout, on a connection kept open too: `HTTPConnection.timeout`
+            # is read only when it connects, so the open socket is given it as well (BUG-0276).
+            self._connection.held.timeout = timeout
+            if self._connection.held.sock is not None:
+                self._connection.held.sock.settimeout(timeout)
+        connection = self._connection
+        retried = False
+        while True:
+            headers = dict(self._headers)
+            headers['Accept'] = 'application/json'
+            if body is not None:
+                headers['Content-Type'] = 'application/json'
+            proving = False
+            if self._authorizer is not None:
+                url = self._url(path)
+                for name, value in self._authorizer.headers(
+                    connection.listener,
+                    connection.attested,
+                    method=method,
+                    url=url,
+                    nonce=connection.nonce,
+                    address=self._netloc,
+                ):
+                    headers[name] = value
+                    proving |= name == 'DPoP'
+            try:
+                connection.held.request(method, self._prefix + path, body=body, headers=headers)
+                response = connection.held.getresponse()
+            except _CLOSED_BEFORE_ANSWER as error:
+                if kept and not retried:
+                    raise _StaleConnection() from error
+                raise
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) <= MAX_RESPONSE_BYTES and response.length:
+                # The connection closed before the length the answer announced.
+                raise http.client.IncompleteRead(raw, response.length)
+            given = response.getheader('DPoP-Nonce')
+            if proving and given:
+                connection.nonce = given
+            if response.will_close:
+                # The server closes it: a nonce, and a retry with it, never go to another.
+                self._drop()
+            elif (
+                proving
+                and not retried
+                and response.status == HTTPStatus.UNAUTHORIZED
+                and given
+                and USE_DPOP_NONCE in (response.getheader('WWW-Authenticate') or '')
+            ):
+                # Signed again with the replica's nonce, once: a second refusal is the answer.
+                retried = True
+                continue
+            if response.status == HTTPStatus.UNAUTHORIZED and self._authorizer is not None:
+                self._authorizer.refused()
+            return response.status, raw
 
 
 def _client_failure(error: Exception, timeout: float) -> Exception:

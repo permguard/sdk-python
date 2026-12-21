@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -193,3 +194,100 @@ def test_http_error_body_that_is_not_json_is_a_refusal(
         with pytest.raises(Refusal) as caught:
             client.evaluate(EvaluateRequest(zone='acme', ledger='not-json'))
         assert (caught.value.error_class, caught.value.code) == ('unavailable', 'malformed_response')
+
+
+class _ClosingServer:
+    """A Data Plane that keeps no connection: it answers the first ``answers`` connections in
+    HTTP/1.1, keep-alive, then closes each without a word, as an idle timeout does; every connection
+    after those it closes before any answer."""
+
+    def __init__(self, answers: int) -> None:
+        self.answers = answers
+        self.accepted = 0
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    @property
+    def endpoint(self) -> str:
+        host, port = cast(Tuple[str, int], self.listener.getsockname())
+        return f'http://{host}:{port}'
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            self.accepted += 1
+            with connection:
+                received = b''
+                while b'\r\n\r\n' not in received:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        break
+                    received += chunk
+                if self.accepted > self.answers:
+                    continue
+                head, _, body = received.partition(b'\r\n\r\n')
+                length = next(
+                    int(line.split(b':', 1)[1])
+                    for line in head.split(b'\r\n')
+                    if line.lower().startswith(b'content-length:')
+                )
+                while len(body) < length:
+                    body += connection.recv(65536)
+                answer = json.dumps({'decision': True, 'request_id': json.loads(body).get('request_id')}).encode()
+                connection.sendall(
+                    b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
+                    + f'Content-Length: {len(answer)}\r\n\r\n'.encode()
+                    + answer
+                )
+
+    def close(self) -> None:
+        self.listener.close()
+        self.thread.join(timeout=5)
+
+
+def _closed_by_the_server(answers: int) -> Iterator[_ClosingServer]:
+    server = _ClosingServer(answers)
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+closing_once = pytest.fixture(lambda: (yield from _closed_by_the_server(2)))
+closing_after_one = pytest.fixture(lambda: (yield from _closed_by_the_server(1)))
+closing_always = pytest.fixture(lambda: (yield from _closed_by_the_server(0)))
+
+
+def test_a_kept_connection_the_server_closed_is_asked_again_on_a_new_one(closing_once: _ClosingServer) -> None:
+    """A connection kept open that the server closed while idle gives no answer: the call is sent
+    once more on a new connection, and the caller sees only its answer."""
+    with Client(closing_once.endpoint, timeout=5) as client:
+        assert client.evaluate(EvaluateRequest(zone='acme', ledger='documents', request_id='r1')).decision is True
+        time.sleep(0.2)
+        response = client.evaluate(EvaluateRequest(zone='acme', ledger='documents', request_id='r2'))
+    assert response.decision is True
+    assert response.request_id == 'r2'
+    assert closing_once.accepted == 2
+
+
+def test_a_connection_made_for_the_call_is_never_asked_again(closing_always: _ClosingServer) -> None:
+    """A new connection closed before any answer is a Data Plane not reached, said at once."""
+    with Client(closing_always.endpoint, timeout=5) as client, pytest.raises(Refusal) as caught:
+        client.evaluate(EvaluateRequest(zone='acme', ledger='documents'))
+    assert (caught.value.error_class, caught.value.code) == ('unavailable', 'connect_failed')
+    assert closing_always.accepted == 1
+
+
+def test_a_kept_connection_is_asked_again_once(closing_after_one: _ClosingServer) -> None:
+    """The new connection closed too is the answer: no third connection."""
+    with Client(closing_after_one.endpoint, timeout=5) as client:
+        client.evaluate(EvaluateRequest(zone='acme', ledger='documents'))
+        time.sleep(0.2)
+        with pytest.raises(Refusal) as caught:
+            client.evaluate(EvaluateRequest(zone='acme', ledger='documents'))
+    assert (caught.value.error_class, caught.value.code) == ('unavailable', 'connect_failed')
+    assert closing_after_one.accepted == 2
