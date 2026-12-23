@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import socket
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -33,6 +35,7 @@ from permguard._dpop import thumbprint
 from permguard._platform import Platform
 from permguard.credential import platform_endpoint_of
 from tests._planes import (
+    AUTHORITY,
     BILLING,
     DATA_PLANE,
     ISSUER,
@@ -437,17 +440,26 @@ def test_a_second_use_dpop_nonce_refusal_is_returned_never_retried_again(planes:
 # The Platform Plane.
 
 
-def test_the_platform_plane_document_is_read_for_the_authority_plane_and_followed(
-    planes: Planes, monkeypatch: pytest.MonkeyPatch
+def test_the_platform_plane_names_the_authority_plane_and_a_new_one_is_never_followed(
+    planes: Planes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """SDKs: the client reads the Authority Plane's address and issuer at the Platform Plane, once
-    and again every `platform.refresh`: a new one applies at once, and while the document cannot be
-    read, or is refused, the one held serves."""
+    """SDKs, Platform Plane: the client reads the Authority Plane at the Platform Plane, once and
+    again every `platform.refresh`. A document naming another Authority Plane is another
+    installation, never followed: the record held is kept. A new address or issuer of the one held
+    applies at once, and while the document cannot be read, or is refused, the one held serves."""
     platform = Platform(planes.platform.url, planes.authority.ca_file, 5.0)
     assert platform.authority().url == planes.authority_plane.url
     monkeypatch.setattr('permguard._platform.REFRESH_SECONDS', 0)
     planes.platform_document['authority'] = {
-        'identifier': 'permguard://localhost/global/elsewhere/authority-plane',
+        'identifier': AUTHORITY_ELSEWHERE,
+        'url': 'https://elsewhere:8443',
+        'issuer': 'https://elsewhere',
+    }
+    with caplog.at_level('WARNING', logger='permguard'):
+        assert platform.authority().url == planes.authority_plane.url, 'another installation: not followed'
+    assert f'names {AUTHORITY_ELSEWHERE}, not {AUTHORITY}: another installation, not followed' in caplog.text
+    planes.platform_document['authority'] = {
+        'identifier': AUTHORITY,
         'url': 'https://moved.localhost:8443',
         'issuer': 'https://moved.localhost',
     }
@@ -459,22 +471,67 @@ def test_the_platform_plane_document_is_read_for_the_authority_plane_and_followe
     assert _refused(fresh.authority).code == 'malformed_response'
 
 
+def test_a_refresh_naming_another_authority_plane_sends_nothing_toward_it(
+    planes: Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SDKs: a later document that names another Authority Plane is another installation: the client
+    keeps the one it holds and sends nothing toward the other, no connection, certificate, assertion
+    or token request; the token it needs next is asked of the Authority Plane it holds."""
+    elsewhere = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    elsewhere.bind(('127.0.0.1', 0))
+    elsewhere.listen(8)
+    elsewhere.settimeout(0.2)
+    reached: List[Any] = []
+    stop = threading.Event()
+
+    def count() -> None:
+        while not stop.is_set():
+            try:
+                connection, peer = elsewhere.accept()
+            except (socket.timeout, OSError):
+                continue
+            reached.append(peer)
+            connection.close()
+
+    counter = threading.Thread(target=count, daemon=True)
+    counter.start()
+    try:
+        planes.lifetime = 3
+        with _client(planes, _files(planes), 'mtls') as client:
+            assert client.evaluate(_ask()).decision
+            assert len(planes.token_asks) == 1
+            monkeypatch.setattr('permguard._platform.REFRESH_SECONDS', 0)
+            planes.platform_document['authority'] = {
+                'identifier': AUTHORITY_ELSEWHERE,
+                'url': f'https://localhost:{elsewhere.getsockname()[1]}',
+                'issuer': 'https://elsewhere',
+            }
+            time.sleep(2.2)
+            assert client.evaluate(_ask()).decision
+        assert len(planes.token_asks) == 2, 'the token it needs next is asked of the Authority Plane held'
+    finally:
+        stop.set()
+        counter.join(timeout=5)
+        elsewhere.close()
+    assert not reached, 'nothing is sent toward another installation'
+
+
 def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_client(planes: Planes) -> None:
-    """D-G6-5 (SDKs, Platform Plane, Version): a client checks the document's version, 1, and the
-    Authority Plane's `url`, an https:// address, and `issuer`; every other member is a Host's or
-    unknown, and is ignored: the Platform Plane's identifier, the org and partition, the Audit and
-    Inventory Planes, the infrastructure's sources and the digest."""
-    authority_plane = {'url': planes.authority_plane.url, 'issuer': 'https://issuer.localhost'}
+    """SDKs, Platform Plane, Version: a client checks the document's version, 1, its org and
+    partition, and the Authority Plane's identifier, of that org and partition, its `url`, an
+    https:// address, and its `issuer`; every other member is a Host's or unknown, and is ignored:
+    the Platform Plane's identifier, the Audit and Inventory Planes, the infrastructure's sources
+    and the digest."""
+    authority_plane = {'identifier': AUTHORITY, 'url': planes.authority_plane.url, 'issuer': ISSUER}
+    checked: Dict[str, Any] = {'version': 1, 'org': 'localhost', 'partition': 'global', 'authority': authority_plane}
     read: List[Dict[str, Any]] = [
-        {'version': 1, 'authority': authority_plane},
+        checked,
         {
-            'version': 1,
+            **checked,
             'platform': 'permguard://localhost/global/local/audit-plane',
-            'org': 'another.org',
-            'partition': 'not-a-partition',
-            'infrastructure': {'sources': []},
-            'authority': {'identifier': 'not an identifier', **authority_plane},
+            'infrastructure': 'none',
             'audit': {'identifier': 7, 'url': 'http://audit', 'history': 'none'},
+            'inventory': [],
             'digest': 'sha256:not-the-digest',
             'later': {'added': 'by a later minor version'},
         },
@@ -482,27 +539,57 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
     for document in read:
         planes.platform_document = document
         authority = Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority()
-        assert (authority.url, authority.issuer) == (planes.authority_plane.url, 'https://issuer.localhost')
+        assert (str(authority.identifier), authority.url, authority.issuer) == (
+            AUTHORITY,
+            planes.authority_plane.url,
+            ISSUER,
+        )
+
+    def without(member: str) -> Dict[str, Any]:
+        return {name: value for name, value in checked.items() if name != member}
+
+    def naming(**members: Any) -> Dict[str, Any]:
+        named = {**authority_plane, **members}
+        return {**checked, 'authority': {name: value for name, value in named.items() if value is not None}}
+
     refused: List[Tuple[Dict[str, Any], str]] = [
-        ({'authority': authority_plane}, 'is not of version 1'),
-        ({'version': 2, 'authority': authority_plane}, 'is not of version 1'),
-        ({'version': True, 'authority': authority_plane}, 'is not of version 1'),
-        ({'version': '1', 'authority': authority_plane}, 'is not of version 1'),
-        ({'version': 1}, 'names no Authority Plane'),
-        ({'version': 1, 'authority': {**authority_plane, 'url': 'http://ap.localhost:8443'}}, 'not reached over https'),
-        ({'version': 1, 'authority': {**authority_plane, 'url': 'https://'}}, 'not reached over https'),
-        ({'version': 1, 'authority': {'url': planes.authority_plane.url}}, 'names no issuer'),
-        ({'version': 1, 'authority': {**authority_plane, 'issuer': ''}}, 'names no issuer'),
+        (without('version'), 'is not of version 1'),
+        ({**checked, 'version': 2}, 'is not of version 1'),
+        ({**checked, 'version': True}, 'is not of version 1'),
+        ({**checked, 'version': '1'}, 'is not of version 1'),
+        (without('org'), 'names no org and partition'),
+        ({**checked, 'org': ''}, 'names no org and partition'),
+        (without('partition'), 'names no org and partition'),
+        ({**checked, 'partition': 7}, 'names no org and partition'),
+        (without('authority'), 'names no Authority Plane'),
+        (naming(identifier=None), "names no Authority Plane's identifier"),
+        (naming(identifier='not an identifier'), 'names no identifier'),
+        (naming(identifier='permguard://localhost/global/local/platform-plane'), 'not an Authority Plane'),
+        (naming(identifier=f'{AUTHORITY}/tenants/application/workload/billing'), 'not an Authority Plane'),
+        (naming(identifier='permguard://acme.com/global/local/authority-plane'), 'of localhost/global'),
+        (naming(identifier=f'permguard://localhost/{OTHER_PARTITION}/local/authority-plane'), 'of localhost/global'),
+        ({**checked, 'org': 'acme.com'}, 'of acme.com/global'),
+        ({**checked, 'partition': OTHER_PARTITION}, f'of localhost/{OTHER_PARTITION}'),
+        (naming(url='http://ap.localhost:8443'), 'not reached over https'),
+        (naming(url='https://'), 'not reached over https'),
+        (naming(url=None), 'not reached over https'),
+        (naming(issuer=None), 'names no issuer'),
+        (naming(issuer=''), 'names no issuer'),
     ]
     for document, says in refused:
         planes.platform_document = document
         refusal = _refused(Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority)
-        assert (refusal.error_class, refusal.code) == ('unavailable', 'malformed_response') and says in refusal.message
-    # A document with the Host's members only as the client needs them is enough to get a token.
-    planes.platform_document = {'version': 1, 'authority': {'url': planes.authority_plane.url, 'issuer': ISSUER}}
+        assert (refusal.error_class, refusal.code) == ('unavailable', 'malformed_response'), document
+        assert says in refusal.message, (document, refusal.message)
+    # A document with the members a client checks only is enough to get a token.
+    planes.platform_document = checked
     with _client(planes, _files(planes), 'mtls') as client:
         assert client.evaluate(_ask()).decision
     assert len(planes.token_asks) == 1
+
+
+AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
+OTHER_PARTITION = '0198f2aa-0000-7000-8000-000000000010'
 
 
 def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
@@ -586,6 +673,30 @@ def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
         lambda: Client(f'grpcs://localhost:{planes.named.port}', resource=DATA_PLANE, expect_identifier=True),
     ):
         assert _refused(refused).code == 'usage'
+
+
+def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Planes) -> None:
+    """SDKs: Planes work together only inside one partition: a resource outside the Authority Plane's
+    org and partition is refused `usage` before any token is asked, so no credential is shown to
+    another installation."""
+    for resource in (
+        'permguard://acme.com/global/eu-west-1/data-plane/dp-01',
+        f'permguard://localhost/{OTHER_PARTITION}/local/data-plane/dp-01',
+    ):
+        with Client(
+            planes.mtls.url,
+            resource=resource,
+            credential=_files(planes),
+            ca_file=planes.authority.ca_file,
+            platform_endpoint=planes.platform.url,
+        ) as client:
+            refusal = _refused(lambda client=client: client.evaluate(_ask()))
+        assert (refusal.error_class, refusal.code) == ('validation', 'usage'), refusal.message
+        assert refusal.message == (
+            f"the resource {resource} is not of the Platform Plane's partition, localhost/global: "
+            'its tokens would be asked of another installation'
+        )
+    assert not planes.token_asks and not planes.data_seen.requests
 
 
 # A JWT of an `oidc` source.
