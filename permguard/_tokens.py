@@ -13,8 +13,8 @@ for a token, After the token).
 
 A credential that shows no certificate reaches no mTLS listener: refused before anything is asked or
 sent. Tokens are held by destination, binding, the certificate shown and the key bound to; a token
-never outlives the certificate shown, and while the credential cannot give another, the one held
-serves until it ends.
+never outlives the certificate shown. While the Authority Plane is unavailable (a refusal of class
+``unavailable``), the one held serves until it ends; any other failure drops it.
 
 | Exchange                    | At ``/authority/v1/token``                                                        |
 | --------------------------- | --------------------------------------------------------------------------------- |
@@ -44,6 +44,7 @@ from permguard.credential import (
     Token,
     TokenRequest,
     jwt_parts,
+    utc,
 )
 from permguard.errors import Refusal
 from permguard.identifiers import Identifier
@@ -321,7 +322,8 @@ class Authorizer:
                     raise Refusal(
                         'validation',
                         _tls.USAGE,
-                        f'the certificate of {shown.identifier} expired: no token is asked with it',
+                        f'the certificate of {shown.identifier} expired at {utc(shown.not_after)}: no new token is '
+                        'asked with it; renew the certificate',
                     )
                 endpoint = TokenEndpoint(
                     platform=self._platform,
@@ -340,9 +342,13 @@ class Authorizer:
                     )
                 if token.expires_at <= now:
                     raise _refused('the credential gave a token that has expired')
-            except Refusal:
-                if held is not None and held.valid(now):
+            except Exception as failure:
+                # While the Authority Plane is unavailable, the token held serves until it ends; any
+                # other failure, a refusal above all, drops it.
+                unavailable = isinstance(failure, Refusal) and failure.error_class == Refusal.UNAVAILABLE
+                if unavailable and held is not None and held.valid(now):
                     return held.token
+                self._held.pop(key, None)
                 raise
             ends = min(token.expires_at, float(shown.not_after)) if shown is not None else token.expires_at
             self._held[key] = _Held(token, now + (ends - now) * 2 / 3, ends)

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import abc
 import base64
+import datetime as dt
 import hashlib
 import json
 import os
@@ -40,6 +41,7 @@ from cryptography.hazmat.primitives import serialization
 from permguard._dpop import ProofKey, b64url
 from permguard._files import Watched, read, usage
 from permguard._workload_api import SOCKET_VARIABLE, WorkloadApi
+from permguard.errors import Refusal
 
 if TYPE_CHECKING:
     from permguard._tokens import TokenEndpoint
@@ -274,6 +276,7 @@ class Credential(abc.ABC):
         expires_at = claims.get('exp')
         if not isinstance(expires_at, int):
             raise usage('the token given names no `exp`')
+        audience = _audience_of(claims)
         key_pem = read(key, 'the private key', private=True)
         certificate: Optional[Certificate] = None
         if cert:
@@ -293,7 +296,7 @@ class Credential(abc.ABC):
             )
         kind = Token.BEARER if certificate is not None else Token.DPOP
         return _Given(
-            Token(token, kind, float(expires_at), next(iter(confirmation.values()))), claims, proof_key, certificate
+            Token(token, kind, float(expires_at), next(iter(confirmation.values()))), audience, proof_key, certificate
         )
 
 
@@ -308,11 +311,18 @@ class _CertificateCredential(Credential):
         """The chain and the key as their source holds them now, and what names the source."""
 
     def certificate(self) -> Certificate:
-        chain, key, named = self._read()
-        # The same certificate and key are the same certificate: what a connection shows is kept.
-        if self._held is not None and self._held.digest == _digest(chain, key):
-            return self._held
-        self._held = certificate_of(chain, key, named)
+        try:
+            chain, key, named = self._read()
+            # The same certificate and key are the same certificate: what a connection shows is kept.
+            if self._held is not None and self._held.digest == _digest(chain, key):
+                return self._held
+            self._held = certificate_of(chain, key, named)
+        except Refusal:
+            # What is read holds no certificate and its key, as halfway through a replacement: the
+            # certificate held serves until it expires.
+            if self._held is not None and time.time() < self._held.not_after:
+                return self._held
+            raise
         return self._held
 
     def proof_key(self) -> ProofKey:
@@ -389,11 +399,9 @@ class _Jwt(Credential):
 class _Given(Credential):
     """A token given with its key: itself until it ends, never renewed."""
 
-    def __init__(
-        self, given: Token, claims: Dict[str, Any], proof_key: ProofKey, certificate: Optional[Certificate]
-    ) -> None:
+    def __init__(self, given: Token, audience: str, proof_key: ProofKey, certificate: Optional[Certificate]) -> None:
         self._given = given
-        self._audience = claims.get('aud')
+        self._audience = audience
         self._proof_key = proof_key
         self._certificate = certificate
 
@@ -407,13 +415,35 @@ class _Given(Credential):
         if self._audience != request.resource:
             raise usage(f'the token given is not for {request.resource}: its `aud` names another destination')
         if self._certificate is not None and request.binding != TokenRequest.CERTIFICATE:
-            raise usage('the token given is bound to its certificate: it is sent to listeners that ask for one only')
+            raise usage(
+                'the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to listeners with '
+                'mutual TLS only: this listener asks for no client certificate'
+            )
         if time.time() >= self._given.expires_at:
-            raise usage('the token given expired: a token given is never renewed')
+            raise Refusal(
+                'authorization',
+                'unauthenticated',
+                f'the token given expired at {utc(self._given.expires_at)}: a token given is never renewed',
+            )
         return self._given
 
     def __repr__(self) -> str:
         return f'Credential(token=***, type={self._given.type!r})'
+
+
+def utc(seconds: float) -> str:
+    """``seconds`` since the epoch as an ISO-8601 time in UTC, as a refusal names a time."""
+    return dt.datetime.fromtimestamp(int(seconds), dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _audience_of(claims: Dict[str, Any]) -> str:
+    """The one Plane a token given is for: its ``aud``, a string or an array of one string (RFC 7519)."""
+    audience = claims.get('aud')
+    if isinstance(audience, list) and len(audience) == 1:
+        audience = audience[0]
+    if not isinstance(audience, str) or not audience:
+        raise usage('the token given names no `aud`, the one Plane it is for: a string, or an array of one')
+    return audience
 
 
 def platform_endpoint_of(endpoint: Optional[str], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -433,7 +463,10 @@ def platform_endpoint_of(endpoint: Optional[str], environ: Optional[Mapping[str,
         or parsed.username
         or parsed.password
     ):
-        raise usage(f'{PLATFORM_ENDPOINT} is an https:// address with no path, query or user: not {held!r}')
+        raise usage(
+            "the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: "
+            f'not "{held}"'
+        )
     return held.rstrip('/')
 
 

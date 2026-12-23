@@ -230,7 +230,8 @@ A private key or a JWT file is read only as the Permguard CLI reads its own: the
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
 A credential that exchanges at the token endpoint, a certificate, an SVID or a JWT, also needs the Platform Plane, `PERMGUARD_PLATFORM_ENDPOINT` or the client's `platform_endpoint`, where the SDK reads which Authority Plane to ask and the issuer its tokens carry, at start and every five minutes; without it, the first token asked is refused `usage`, naming both.
 
-Files are read again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
+Files are read when the credential is made, so a missing or wrong one is refused at start, and again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
+While what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
 A certificate or an SVID is always offered on the wire, and the token takes the profile of the listener, learnt from the handshake:
 
 | Listener                               | Token                    | Sent as                                                          |
@@ -245,7 +246,8 @@ A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_
 Its proofs follow Permguard's DPoP vectors, in [contracts/vectors](contracts/vectors): an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 
 `Credential.from_token(token, key=...)` sends a `DPoP` token you got elsewhere, `key` the file of the private key its `cnf.jkt` names, with a proof of each request; `Credential.from_token(token, cert=..., key=...)` sends a certificate-bound one beside its certificate, toward listeners that ask for one.
-A token given is never renewed, and is refused before anything is sent unless it is an access token (`typ` `at+jwt`) bound to the key given, for the `resource`, and not expired: no token travels without its key.
+A token given is never renewed: it is refused `usage` when it is given unless it is an access token (`typ` `at+jwt`) bound to the key given, with an `exp` and an `aud`, a string or an array of one.
+Before anything is sent, one for another `resource` is refused `usage`, a certificate-bound one toward a TLS listener `usage`, and an expired one `unauthenticated`: no token travels without its key.
 A credential is presented over TLS only: `https://` or `grpcs://`.
 The development configurations Permguard ships grant `decision.evaluate` to everybody, so the quick start needs none.
 
@@ -262,24 +264,24 @@ The client asks it three questions:
 
 A `Token` is its `value`, its `type`, `Token.DPOP` or `Token.BEARER`, its `expires_at` in seconds since the epoch, and `bound`, the thumbprint it is bound to: the proof key's `jkt` for `DPoP`, the certificate's `x5t#S256` for `Bearer`.
 The client refuses a token of another type or bound to another key, `unauthenticated`, and never sends it; it holds the token, renews it when a third of its lifetime is left, never past the certificate's end, and drops it when a Plane refuses it.
+While the Authority Plane is unavailable, a refusal of class `unavailable`, the token held serves until it ends; any other failure to get a new one drops it.
 `request.endpoint` exchanges at the token endpoint of the Authority Plane the Platform Plane names, as the built-ins do: `exchange_certificate()` with the certificate the connection shows, `exchange_assertion(jwt)` with a JWT and a DPoP proof of the proof key.
 
-An example, written here only: an Authority Plane of another product that speaks Permguard's contract, and issues tokens bound to a key the credential makes.
+An example, written here only: a workload whose platform hands it a JWT of an `oidc` Identity Source over a local endpoint.
 
 ```python
-import json
-import time
-import urllib.parse
 import urllib.request
-from typing import Callable, Optional
+from typing import Optional
 
 from permguard import Certificate, Credential, ProofKey, Token, TokenRequest
 
 
-class OtherAuthorityPlane(Credential):
-    def __init__(self, token_url: str, assertion: Callable[[], str]) -> None:
-        self._token_url = token_url
-        self._assertion = assertion
+class HandedJwt(Credential):
+    """A JWT the platform hands this workload at a local endpoint, exchanged at the Authority Plane
+    for a token bound to a key it makes once."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
         self._key = ProofKey.generate()
 
     def certificate(self) -> Optional[Certificate]:
@@ -289,21 +291,13 @@ class OtherAuthorityPlane(Credential):
         return self._key
 
     def token(self, request: TokenRequest) -> Token:
-        form = {
-            "grant_type": "client_credentials",
-            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-            "client_assertion": self._assertion(),
-            "resource": request.resource,
-        }
-        asked = urllib.request.Request(
-            self._token_url,
-            data=urllib.parse.urlencode(form).encode("ascii"),
-            headers={"DPoP": self._key.proof("POST", self._token_url)},
-        )
-        with urllib.request.urlopen(asked, timeout=5) as answer:
-            issued = json.load(answer)
-        return Token(issued["access_token"], Token.DPOP, time.time() + issued["expires_in"], self._key.jkt)
+        # A JWT is spent at the token endpoint: one asked of the platform for each token.
+        with urllib.request.urlopen(self._url, timeout=5) as answer:
+            jwt = answer.read(64 * 1024).decode('ascii').strip()
+        return request.endpoint.exchange_assertion(jwt)
 ```
+
+`Client(..., credential=HandedJwt('http://127.0.0.1:8080/jwt'))` takes it as it takes a built-in; with no certificate to show, it reaches TLS listeners only, as a built-in JWT does.
 
 ## Identifiers, references and selectors
 

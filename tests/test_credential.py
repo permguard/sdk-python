@@ -48,6 +48,7 @@ from tests._planes import (
 )
 
 PLATFORM = {'PERMGUARD_PLATFORM_ENDPOINT': 'https://platform.localhost:11443'}
+NO_AUDIENCE = 'the token given names no `aud`, the one Plane it is for: a string, or an array of one'
 
 
 @pytest.fixture
@@ -170,6 +171,16 @@ def test_from_env_takes_the_one_credential_the_environment_names(authority: Auth
     assert platform_endpoint_of(None, PLATFORM) == 'https://platform.localhost:11443'
     refusal = _refused(lambda: platform_endpoint_of(None, {'PERMGUARD_PLATFORM_ENDPOINT': 'http://p:11443'}))
     assert refusal.code == 'usage' and 'https://' in refusal.message
+    # D-G6.s-10: the same words in the six SDKs.
+    refusal = _refused(lambda: platform_endpoint_of('https://p.acme.com/platform'))
+    assert (refusal.error_class, refusal.code, refusal.message) == (
+        'validation',
+        'usage',
+        (
+            "the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: "
+            'not "https://p.acme.com/platform"'
+        ),
+    )
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='owner and mode are POSIX')
@@ -362,8 +373,58 @@ def test_a_token_never_outlives_its_certificate(planes: Planes) -> None:
         client.evaluate(_ask())
         time.sleep(3.5)
         refusal = _refused(lambda: client.evaluate(_ask()))
-    assert (refusal.code, 'expired' in refusal.message) == ('usage', True)
+    assert (refusal.error_class, refusal.code) == ('validation', 'usage')
+    assert f'the certificate of {ORDERS} expired at ' in refusal.message
+    assert refusal.message.endswith('no new token is asked with it; renew the certificate')
     assert len(planes.token_asks) == 1
+
+
+def test_a_held_token_serves_while_the_authority_plane_is_unavailable_and_a_refusal_drops_it(
+    planes: Planes,
+) -> None:
+    """D-G6-3 rule 1: once a third of its lifetime is left, a token held serves until it ends while
+    the Authority Plane is unavailable (class `unavailable`); a refusal drops it, so the next failure
+    finds none held."""
+    planes.lifetime = 3
+    with _client(planes, _files(planes), 'mtls') as client:
+        client.evaluate(_ask())
+        time.sleep(2.2)
+        planes.token_refusal = (503, {'error': 'temporarily_unavailable'})
+        assert client.evaluate(_ask()).decision, 'the Authority Plane unavailable: the token held serves'
+        first = planes.data_seen.requests[0]['authorization']
+        assert planes.data_seen.requests[1]['authorization'] == first
+        planes.token_refusal = (401, {'error': 'invalid_client'})
+        refusal = _refused(lambda: client.evaluate(_ask()))
+        assert (refusal.error_class, refusal.code) == ('authorization', 'invalid_client')
+        planes.token_refusal = (503, {'error': 'temporarily_unavailable'})
+        refusal = _refused(lambda: client.evaluate(_ask()))
+        assert refusal.error_class == 'unavailable', 'the refusal dropped the token held: none serves'
+    assert len(planes.token_asks) == 4 and len(planes.data_seen.requests) == 2
+
+
+def test_certificate_files_are_read_when_made_and_again_when_they_change(planes: Planes) -> None:
+    """D-G6-3 rule 2: the files are read when the credential is made, so a missing one is refused
+    then; read again when they change, and while what is read is no certificate with its key, as
+    halfway through a replacement, the certificate held serves until it expires."""
+    cert, key = planes.authority.credential('orders', lifetime=dt.timedelta(seconds=3))
+    missing = os.path.join(planes.authority.directory, 'missing.pem')
+    refusal = _refused(lambda: Credential.from_files(cert=missing, key=key))
+    assert (refusal.error_class, refusal.code) == ('validation', 'usage') and missing in refusal.message
+    credential = Credential.from_files(cert=cert, key=key)
+    held = credential.certificate()
+    assert held is not None
+    with open(cert, 'wb') as half:
+        half.write(b'-----BEGIN CERTIFICATE-----\nMII')
+    os.utime(cert, (time.time() + 5, time.time() + 5))
+    assert credential.certificate() is held, 'halfway through a replacement: the certificate held serves'
+    time.sleep(3.5)
+    refusal = _refused(credential.certificate)
+    assert refusal.code == 'usage' and 'does not read' in refusal.message, 'expired: none held serves'
+    renewed, _ = planes.authority.credential('orders')
+    assert renewed == cert
+    os.utime(cert, (time.time() + 10, time.time() + 10))
+    again = credential.certificate()
+    assert again is not None and again.x5t != held.x5t, 'a replacement read whole is the new certificate'
 
 
 def test_a_second_use_dpop_nonce_refusal_is_returned_never_retried_again(planes: Planes) -> None:
@@ -400,6 +461,20 @@ def test_the_platform_plane_names_the_authority_plane_and_a_new_one_is_never_fol
     assert platform.authority().url == 'https://moved.localhost:8443', 'unreadable: the record held serves'
     fresh = Platform(planes.platform.url, planes.authority.ca_file, 5.0)
     assert _refused(fresh.authority).code == 'malformed_response'
+
+
+def test_the_platform_plane_document_with_its_infrastructure_is_read(planes: Planes) -> None:
+    """Platform Plane: the document carries the required `infrastructure.sources`, which the client
+    does not use, and a member a reader does not know is ignored."""
+    planes.platform_document['infrastructure'] = {
+        'sources': [{'name': 'local', 'kind': 'x509'}, {'name': 'mesh', 'kind': 'spiffe'}]
+    }
+    planes.platform_document['later'] = {'added': 'by a later minor version'}
+    authority = Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority()
+    assert (authority.url, authority.issuer) == (planes.authority_plane.url, 'https://issuer.localhost')
+    with _client(planes, _files(planes), 'mtls') as client:
+        assert client.evaluate(_ask()).decision
+    assert len(planes.token_asks) == 1
 
 
 AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
@@ -616,7 +691,11 @@ def test_a_certificate_bound_token_given_is_sent_beside_its_certificate(planes: 
     assert seen['authorization'] == f'Bearer {token}' and x5t(seen['peer']) == shown.x5t and not planes.token_asks
     with _client(planes, credential) as client:
         refusal = _refused(lambda: client.evaluate(_ask()))
-    assert refusal.code == 'usage' and 'bound to its certificate' in refusal.message
+    assert (refusal.error_class, refusal.code) == ('validation', 'usage')
+    assert refusal.message == (
+        'the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to listeners with '
+        'mutual TLS only: this listener asks for no client certificate'
+    )
     assert len(planes.data_seen.requests) == 1
 
 
@@ -633,20 +712,34 @@ def test_a_token_given_is_refused_unless_it_is_the_one_its_key_and_destination_n
         (token_of({'aud': DATA_PLANE, 'exp': later}), {}, 'not bound to the key given'),
         (token_of({'aud': DATA_PLANE, 'exp': later, 'cnf': {'jkt': 'another'}}), {}, 'not bound to the key given'),
         (token_of({'aud': DATA_PLANE, 'exp': later, 'cnf': {'jkt': key.jkt}}), {'cert': cert}, 'not bound'),
+        # RFC 7519: `aud` is a string or an array; a token given is for one Plane.
+        (token_of({'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
+        (token_of({'aud': [DATA_PLANE, BILLING], 'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
+        (token_of({'aud': 7, 'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
     ):
         arguments: Dict[str, Optional[str]] = {'key': cert_key if 'cert' in kwargs else path, **kwargs}
         refusal = _refused(lambda token=token, arguments=arguments: Credential.from_token(token, **arguments))
         assert refusal.code == 'usage' and says in refusal.message, refusal.message
-    # For another Data Plane, or expired: refused before anything is sent.
+    # For another Data Plane, `usage`; expired, `unauthenticated`: refused before anything is sent.
     elsewhere = token_of(
-        {'aud': 'permguard://localhost/global/local/data-plane/dp-02', 'exp': later, 'cnf': {'jkt': key.jkt}}
+        {'aud': ['permguard://localhost/global/local/data-plane/dp-02'], 'exp': later, 'cnf': {'jkt': key.jkt}}
     )
-    ended = token_of({'aud': DATA_PLANE, 'exp': int(time.time()) - 1, 'cnf': {'jkt': key.jkt}})
-    for token, says in ((elsewhere, f'not for {DATA_PLANE}'), (ended, 'never renewed')):
+    ended_at = int(time.time()) - 1
+    ended = token_of({'aud': DATA_PLANE, 'exp': ended_at, 'cnf': {'jkt': key.jkt}})
+    expired_at = dt.datetime.fromtimestamp(ended_at, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for token, refused, says in (
+        (elsewhere, ('validation', 'usage'), f'the token given is not for {DATA_PLANE}: its `aud` names another'),
+        (ended, ('authorization', 'unauthenticated'), f'the token given expired at {expired_at}: a token given'),
+    ):
         with _client(planes, Credential.from_token(token, key=path)) as client:
             refusal = _refused(lambda client=client: client.evaluate(_ask()))
-        assert refusal.code == 'usage' and says in refusal.message, refusal.message
+        assert (refusal.error_class, refusal.code) == refused and says in refusal.message, refusal.message
     assert not planes.data_seen.requests and not planes.token_asks
+    # An `aud` of one element is the Plane it names.
+    listed = token_of({'aud': [DATA_PLANE], 'exp': later, 'cnf': {'jkt': key.jkt}})
+    with _client(planes, Credential.from_token(listed, key=path)) as client:
+        assert client.evaluate(_ask()).decision
+    assert planes.data_seen.requests[0]['authorization'] == f'DPoP {listed}' and not planes.token_asks
     # A token is a credential, never a header beside one.
     header = _refused(lambda: Client(planes.tls.url, headers={'Authorization': 'Bearer x'}))
     assert header.code == 'usage' and 'credential=Credential.from_token' in header.message

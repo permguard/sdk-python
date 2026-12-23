@@ -278,6 +278,7 @@ class Planes:
             'platform': PLATFORM,
             'org': 'localhost',
             'partition': 'global',
+            'infrastructure': {'sources': [{'name': 'local', 'kind': 'x509'}]},
             'authority': {'identifier': AUTHORITY, 'url': self.authority_plane.url, 'issuer': ISSUER},
             'audit': {},
             'inventory': {},
