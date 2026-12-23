@@ -10,12 +10,12 @@ three questions (req1-iam-community.md SDKs, D31).
 | ``proof_key()``     | the key DPoP proofs are signed with                                                      |
 | ``token(request)``  | a token for ``request.resource``, bound as ``request.binding`` asks                      |
 
-| Built-in    | ``Credential.``                                    | ``from_env``, ``PERMGUARD_CREDENTIAL_`` |
-| ----------- | -------------------------------------------------- | --------------------------------------- |
-| Certificate | ``from_files(cert=..., key=..., chain=...)``       | ``CERT``, ``KEY``, ``CHAIN``            |
-| SPIFFE      | ``from_spiffe(socket, spiffe_id=...)``             | ``SPIFFE_SOCKET``, ``SPIFFE_ID``        |
-| JWT         | ``from_jwt_file(path)``, ``from_jwt_provider(fn)`` | ``JWT_FILE``                            |
-| Token given | ``from_token(token, key=..., cert=...)``           | none: itself until it expires           |
+| Built-in    | ``Credential.``                                         | ``from_env``, ``PERMGUARD_CREDENTIAL_`` |
+| ----------- | ------------------------------------------------------- | --------------------------------------- |
+| Certificate | ``from_files(cert=..., key=..., chain=...)``            | ``CERT``, ``KEY``, ``CHAIN``            |
+| SPIFFE      | ``from_spiffe(socket, spiffe_id=...)``                  | ``SPIFFE_SOCKET``, ``SPIFFE_ID``        |
+| JWT         | ``from_jwt_file(path)``, ``from_jwt_provider(fn)``      | ``JWT_FILE``                            |
+| Token given | ``from_token(token, key=...)`` or ``(token, cert=...)`` | none: itself until it expires           |
 
 A package outside the SDK adds a credential of its own by subclassing :class:`Credential`, and may
 exchange at the Authority Plane through ``request.endpoint``. Nothing here prints a private key, a
@@ -262,11 +262,23 @@ class Credential(abc.ABC):
         return _Jwt(provider, 'provider')
 
     @classmethod
-    def from_token(cls, token: str, *, key: str, cert: Optional[str] = None) -> Credential:
+    def from_token(
+        cls, token: str, *, key: Optional[ProofKey] = None, cert: Optional[Certificate] = None
+    ) -> Credential:
         """A token got elsewhere, given with the key it is bound to and never renewed: a ``DPoP`` token
-        and, at ``key``, the private key its ``cnf.jkt`` names; or a certificate-bound one, its
-        certificate at ``cert`` and that certificate's key at ``key``. Every file is PEM, the key's
-        readable by its owner only."""
+        with ``key``, the :class:`ProofKey` its ``cnf.jkt`` names; or a certificate-bound one with
+        ``cert``, the :class:`Certificate`, with its key, its ``cnf.x5t#S256`` names. Exactly one of
+        the two; reading them from files, a vault or a hardware module is the caller's, through
+        :meth:`ProofKey.from_pem` and :meth:`Certificate.from_pem`."""
+        if (key is None) == (cert is None):
+            raise usage(
+                'a token given comes with the one key it is bound to: key=ProofKey for a DPoP token, '
+                'or cert=Certificate for a certificate-bound one'
+            )
+        if key is not None and not isinstance(key, ProofKey):
+            raise usage('key is the ProofKey a DPoP token is bound to: ProofKey.from_pem reads one')
+        if cert is not None and not isinstance(cert, Certificate):
+            raise usage('cert is the Certificate a certificate-bound token is bound to: Certificate.from_pem reads one')
         if not token or not token.isascii() or not token.isprintable() or ' ' in token:
             raise usage('a token is one printable word')
         parts = jwt_parts(token)
@@ -277,18 +289,11 @@ class Credential(abc.ABC):
         if not isinstance(expires_at, int):
             raise usage('the token given names no `exp`')
         audience = _audience_of(claims)
-        key_pem = read(key, 'the private key', private=True)
-        certificate: Optional[Certificate] = None
-        if cert:
-            certificate = certificate_of(read(cert, 'the certificate file'), key_pem, cert)
+        certificate: Optional[Certificate] = cert
+        if certificate is not None:
             proof_key, confirmation = certificate.proof_key, {'x5t#S256': certificate.x5t}
-        else:
-            try:
-                private = serialization.load_pem_private_key(key_pem, password=None)
-                proof_key = ProofKey(private)  # type: ignore[arg-type]
-            except (TypeError, ValueError) as error:
-                raise usage(f'the private key {key}: not an unencrypted PEM private key of a proof') from error
-            confirmation = {'jkt': proof_key.jkt}
+        elif key is not None:
+            proof_key, confirmation = key, {'jkt': key.jkt}
         if claims.get('cnf') != confirmation:
             raise usage(
                 'the token given is not bound to the key given: a DPoP token comes with the key its `cnf.jkt` '

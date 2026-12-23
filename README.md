@@ -222,13 +222,14 @@ with Client(
 | Certificate | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`; `PERMGUARD_CREDENTIAL_CHAIN`, intermediates | `Credential.from_files(cert=..., key=..., chain=...)`                      |
 | SPIFFE      | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`; `PERMGUARD_CREDENTIAL_SPIFFE_ID` when it gives several SVIDs   | `Credential.from_spiffe(socket, spiffe_id=...)`                            |
 | JWT         | `PERMGUARD_CREDENTIAL_JWT_FILE`: a JWT of an `oidc` Identity Source, read again for each token       | `Credential.from_jwt_file(path)`, `Credential.from_jwt_provider(provider)` |
-| Token       | none: a token given with the key it is bound to, never renewed                                       | `Credential.from_token(token, key=..., cert=...)`                          |
+| Token       | none: a token given with the key it is bound to, never renewed                                       | `Credential.from_token(token, key=ProofKey)`, `(token, cert=Certificate)`  |
 
 These are the variables every Permguard SDK, the CLI and a Host read for a credential.
 `SPIFFE_ENDPOINT_SOCKET` alone names none; `Credential.from_spiffe()` reads it only when the code names no socket.
 A private key or a JWT file is read only as the Permguard CLI reads its own: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
 A credential that exchanges at the token endpoint, a certificate, an SVID or a JWT, also needs the Platform Plane, `PERMGUARD_PLATFORM_ENDPOINT` or the client's `platform_endpoint`, where the SDK reads which Authority Plane to ask and the issuer its tokens carry, at start and every five minutes; without it, the first token asked is refused `usage`, naming both.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
 
 Files are read when the credential is made, so a missing or wrong one is refused at start, and again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
 While what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
@@ -245,7 +246,18 @@ A JWT is spent at the token endpoint, so the file or the provider is asked again
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
 Its proofs follow Permguard's DPoP vectors, in [contracts/vectors](contracts/vectors): an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 
-`Credential.from_token(token, key=...)` sends a `DPoP` token you got elsewhere, `key` the file of the private key its `cnf.jkt` names, with a proof of each request; `Credential.from_token(token, cert=..., key=...)` sends a certificate-bound one beside its certificate, toward listeners that ask for one.
+`Credential.from_token(token, key=...)` sends a `DPoP` token you got elsewhere, `key` the `ProofKey` its `cnf.jkt` names, with a proof of each request; `Credential.from_token(token, cert=...)` sends a certificate-bound one beside `cert`, the `Certificate` with its key, toward listeners that ask for one.
+Both are objects in memory, never a file's path: where a key comes from, a file, a vault or a hardware module, is yours, and `ProofKey.from_pem(key_pem)` and `Certificate.from_pem(chain_pem, key_pem)` read a PEM you hold:
+
+```python
+from permguard import Certificate, Credential, ProofKey
+
+with open('given.key', 'rb') as key:
+    credential = Credential.from_token(token, key=ProofKey.from_pem(key.read()))
+with open('orders.pem', 'rb') as chain, open('orders.key', 'rb') as key:
+    credential = Credential.from_token(token, cert=Certificate.from_pem(chain.read(), key.read()))
+```
+
 A token given is never renewed: it is refused `usage` when it is given unless it is an access token (`typ` `at+jwt`) bound to the key given, with an `exp` and an `aud`, a string or an array of one.
 Before anything is sent, one for another `resource` is refused `usage`, a certificate-bound one toward a TLS listener `usage`, and an expired one `unauthenticated`: no token travels without its key.
 A credential is presented over TLS only: `https://` or `grpcs://`.

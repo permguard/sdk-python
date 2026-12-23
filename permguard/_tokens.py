@@ -47,7 +47,6 @@ from permguard.credential import (
     utc,
 )
 from permguard.errors import Refusal
-from permguard.identifiers import Identifier
 
 TOKEN_PATH = '/authority/v1/token'
 USE_DPOP_NONCE = 'use_dpop_nonce'
@@ -143,15 +142,7 @@ class TokenEndpoint:
                 'a credential that exchanges at the token endpoint needs the Platform Plane, where the Authority '
                 f'Plane is read: platform_endpoint= or {PLATFORM_ENDPOINT}'
             )
-        authority = self._platform.authority()
-        destination = Identifier.parse(self._resource)
-        if (destination.org, destination.partition) != (authority.identifier.org, authority.identifier.partition):
-            # Planes work together only inside one partition: no credential goes toward another's.
-            raise usage(
-                f'{self._resource} is not of the partition of the Authority Plane the Platform Plane names, '
-                f'{authority.identifier}'
-            )
-        return authority
+        return self._platform.authority()
 
     def _exchange(self, form: Dict[str, str], identity: Optional[Tuple[bytes, bytes]]) -> Token:
         authority = self._authority()

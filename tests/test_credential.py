@@ -35,6 +35,7 @@ from permguard.credential import platform_endpoint_of
 from tests._planes import (
     BILLING,
     DATA_PLANE,
+    ISSUER,
     ORDERS,
     Authority,
     Planes,
@@ -92,10 +93,10 @@ def _files(planes: Planes, name: str = 'orders', **kwargs: Any) -> Credential:
     return Credential.from_files(cert=cert, key=key)
 
 
-def _key_file(authority: Authority) -> Tuple[str, ProofKey]:
-    """A private key's file, readable by its owner only, and the proof key it is."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    return authority.write('given.key', key_pem(key)), ProofKey(key)
+def _proof_key() -> ProofKey:
+    """A proof key read from its PEM, as a caller that keeps it in a file, a vault or a hardware module
+    reads it before giving it with a token."""
+    return ProofKey.from_pem(key_pem(ec.generate_private_key(ec.SECP256R1())))
 
 
 def _jwt_file(authority: Authority, subject: str = 'pipeline/billing', mode: int = 0o600) -> str:
@@ -199,9 +200,6 @@ def test_a_private_key_or_a_jwt_others_can_read_is_refused(authority: Authority)
     jwt = _jwt_file(authority, mode=0o644)
     refusal = _refused(lambda: Credential.from_jwt_file(jwt))
     assert f'the JWT file {jwt}: may be read by others than its owner: chmod 600 it' in refusal.message
-    given = token_of({'aud': DATA_PLANE, 'exp': int(time.time()) + 60, 'cnf': {'jkt': 'x'}})
-    os.chmod(key, 0o644)
-    assert 'chmod 600' in _refused(lambda: Credential.from_token(given, key=key)).message
 
 
 def test_a_certificate_names_exactly_one_identifier_with_its_own_key(authority: Authority) -> None:
@@ -439,45 +437,72 @@ def test_a_second_use_dpop_nonce_refusal_is_returned_never_retried_again(planes:
 # The Platform Plane.
 
 
-def test_the_platform_plane_names_the_authority_plane_and_a_new_one_is_never_followed(
+def test_the_platform_plane_document_is_read_for_the_authority_plane_and_followed(
     planes: Planes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """SDKs: the client reads the Authority Plane's address and issuer at the Platform Plane, once
+    and again every `platform.refresh`: a new one applies at once, and while the document cannot be
+    read, or is refused, the one held serves."""
     platform = Platform(planes.platform.url, planes.authority.ca_file, 5.0)
     assert platform.authority().url == planes.authority_plane.url
     monkeypatch.setattr('permguard._platform.REFRESH_SECONDS', 0)
     planes.platform_document['authority'] = {
-        'identifier': AUTHORITY_ELSEWHERE,
-        'url': 'https://elsewhere:8443',
-        'issuer': 'https://elsewhere',
-    }
-    assert platform.authority().url == planes.authority_plane.url, 'another installation: not followed'
-    planes.platform_document['authority'] = {
-        'identifier': 'permguard://localhost/global/local/authority-plane',
+        'identifier': 'permguard://localhost/global/elsewhere/authority-plane',
         'url': 'https://moved.localhost:8443',
-        'issuer': 'https://issuer.localhost',
+        'issuer': 'https://moved.localhost',
     }
-    assert platform.authority().url == 'https://moved.localhost:8443', 'a new address applies at once'
+    authority = platform.authority()
+    assert (authority.url, authority.issuer) == ('https://moved.localhost:8443', 'https://moved.localhost')
     planes.platform_document['version'] = 2
-    assert platform.authority().url == 'https://moved.localhost:8443', 'unreadable: the record held serves'
+    assert platform.authority().url == 'https://moved.localhost:8443', 'refused: the record held serves'
     fresh = Platform(planes.platform.url, planes.authority.ca_file, 5.0)
     assert _refused(fresh.authority).code == 'malformed_response'
 
 
-def test_the_platform_plane_document_with_its_infrastructure_is_read(planes: Planes) -> None:
-    """Platform Plane: the document carries the required `infrastructure.sources`, which the client
-    does not use, and a member a reader does not know is ignored."""
-    planes.platform_document['infrastructure'] = {
-        'sources': [{'name': 'local', 'kind': 'x509'}, {'name': 'mesh', 'kind': 'spiffe'}]
-    }
-    planes.platform_document['later'] = {'added': 'by a later minor version'}
-    authority = Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority()
-    assert (authority.url, authority.issuer) == (planes.authority_plane.url, 'https://issuer.localhost')
+def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_client(planes: Planes) -> None:
+    """D-G6-5 (SDKs, Platform Plane, Version): a client checks the document's version, 1, and the
+    Authority Plane's `url`, an https:// address, and `issuer`; every other member is a Host's or
+    unknown, and is ignored: the Platform Plane's identifier, the org and partition, the Audit and
+    Inventory Planes, the infrastructure's sources and the digest."""
+    authority_plane = {'url': planes.authority_plane.url, 'issuer': 'https://issuer.localhost'}
+    read: List[Dict[str, Any]] = [
+        {'version': 1, 'authority': authority_plane},
+        {
+            'version': 1,
+            'platform': 'permguard://localhost/global/local/audit-plane',
+            'org': 'another.org',
+            'partition': 'not-a-partition',
+            'infrastructure': {'sources': []},
+            'authority': {'identifier': 'not an identifier', **authority_plane},
+            'audit': {'identifier': 7, 'url': 'http://audit', 'history': 'none'},
+            'digest': 'sha256:not-the-digest',
+            'later': {'added': 'by a later minor version'},
+        },
+    ]
+    for document in read:
+        planes.platform_document = document
+        authority = Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority()
+        assert (authority.url, authority.issuer) == (planes.authority_plane.url, 'https://issuer.localhost')
+    refused: List[Tuple[Dict[str, Any], str]] = [
+        ({'authority': authority_plane}, 'is not of version 1'),
+        ({'version': 2, 'authority': authority_plane}, 'is not of version 1'),
+        ({'version': True, 'authority': authority_plane}, 'is not of version 1'),
+        ({'version': '1', 'authority': authority_plane}, 'is not of version 1'),
+        ({'version': 1}, 'names no Authority Plane'),
+        ({'version': 1, 'authority': {**authority_plane, 'url': 'http://ap.localhost:8443'}}, 'not reached over https'),
+        ({'version': 1, 'authority': {**authority_plane, 'url': 'https://'}}, 'not reached over https'),
+        ({'version': 1, 'authority': {'url': planes.authority_plane.url}}, 'names no issuer'),
+        ({'version': 1, 'authority': {**authority_plane, 'issuer': ''}}, 'names no issuer'),
+    ]
+    for document, says in refused:
+        planes.platform_document = document
+        refusal = _refused(Platform(planes.platform.url, planes.authority.ca_file, 5.0).authority)
+        assert (refusal.error_class, refusal.code) == ('unavailable', 'malformed_response') and says in refusal.message
+    # A document with the Host's members only as the client needs them is enough to get a token.
+    planes.platform_document = {'version': 1, 'authority': {'url': planes.authority_plane.url, 'issuer': ISSUER}}
     with _client(planes, _files(planes), 'mtls') as client:
         assert client.evaluate(_ask()).decision
     assert len(planes.token_asks) == 1
-
-
-AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
 
 
 def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
@@ -563,21 +588,6 @@ def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
         assert _refused(refused).code == 'usage'
 
 
-def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Planes) -> None:
-    """Planes work together only inside one partition: a resource outside the Authority Plane's is
-    refused before the credential is presented."""
-    with Client(
-        planes.tls.url,
-        resource='permguard://acme.com/global/eu-west-1/data-plane/dp-01',
-        credential=_files(planes),
-        ca_file=planes.authority.ca_file,
-        platform_endpoint=planes.platform.url,
-    ) as client:
-        refusal = _refused(lambda: client.evaluate(_ask()))
-    assert refusal.code == 'usage' and 'partition' in refusal.message
-    assert not planes.token_asks and not planes.data_seen.requests
-
-
 # A JWT of an `oidc` source.
 
 
@@ -659,9 +669,9 @@ def test_a_dpop_token_given_is_sent_with_proofs_of_its_key_and_never_renewed(pla
     """SDKs, Token: a DPoP token given with the private key of its `cnf.jkt` is sent as it is, each
     request proved by that key, never asked of the Authority Plane; toward an mTLS listener it has no
     certificate to show."""
-    path, key = _key_file(planes.authority)
+    key = _proof_key()
     token = token_of({'aud': DATA_PLANE, 'exp': int(time.time()) + 600, 'cnf': {'jkt': key.jkt}})
-    credential = Credential.from_token(token, key=path)
+    credential = Credential.from_token(token, key=key)
     assert repr(credential) == "Credential(token=***, type='DPoP')" and token not in repr(credential)
     with Client(planes.tls.url, resource=DATA_PLANE, credential=credential, ca_file=planes.authority.ca_file) as client:
         assert client.evaluate(_ask()).decision
@@ -681,10 +691,10 @@ def test_a_certificate_bound_token_given_is_sent_beside_its_certificate(planes: 
     listener as `Bearer` beside that certificate; a TLS listener asks a DPoP token, which it is
     not."""
     cert, key = planes.authority.credential('orders')
-    shown = Credential.from_files(cert=cert, key=key).certificate()
-    assert shown is not None
+    with open(cert, 'rb') as chain, open(key, 'rb') as private:
+        shown = Certificate.from_pem(chain.read(), private.read())
     token = token_of({'aud': DATA_PLANE, 'exp': int(time.time()) + 600, 'cnf': {'x5t#S256': shown.x5t}})
-    credential = Credential.from_token(token, cert=cert, key=key)
+    credential = Credential.from_token(token, cert=shown)
     with _client(planes, credential, 'mtls') as client:
         assert client.evaluate(_ask()).decision
     seen = planes.data_seen.requests[0]
@@ -700,8 +710,10 @@ def test_a_certificate_bound_token_given_is_sent_beside_its_certificate(planes: 
 
 
 def test_a_token_given_is_refused_unless_it_is_the_one_its_key_and_destination_name(planes: Planes) -> None:
-    path, key = _key_file(planes.authority)
+    key = _proof_key()
     cert, cert_key = planes.authority.credential('orders')
+    with open(cert, 'rb') as chain, open(cert_key, 'rb') as private:
+        certificate = Certificate.from_pem(chain.read(), private.read())
     later = int(time.time()) + 600
     for token, kwargs, says in (
         ('', {}, 'one printable word'),
@@ -711,13 +723,13 @@ def test_a_token_given_is_refused_unless_it_is_the_one_its_key_and_destination_n
         # A bearer is never given: every token is bound to a key (SEC-004).
         (token_of({'aud': DATA_PLANE, 'exp': later}), {}, 'not bound to the key given'),
         (token_of({'aud': DATA_PLANE, 'exp': later, 'cnf': {'jkt': 'another'}}), {}, 'not bound to the key given'),
-        (token_of({'aud': DATA_PLANE, 'exp': later, 'cnf': {'jkt': key.jkt}}), {'cert': cert}, 'not bound'),
+        (token_of({'aud': DATA_PLANE, 'exp': later, 'cnf': {'jkt': key.jkt}}), {'cert': certificate}, 'not bound'),
         # RFC 7519: `aud` is a string or an array; a token given is for one Plane.
         (token_of({'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
         (token_of({'aud': [DATA_PLANE, BILLING], 'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
         (token_of({'aud': 7, 'exp': later, 'cnf': {'jkt': key.jkt}}), {}, NO_AUDIENCE),
     ):
-        arguments: Dict[str, Optional[str]] = {'key': cert_key if 'cert' in kwargs else path, **kwargs}
+        arguments: Dict[str, Any] = kwargs or {'key': key}
         refusal = _refused(lambda token=token, arguments=arguments: Credential.from_token(token, **arguments))
         assert refusal.code == 'usage' and says in refusal.message, refusal.message
     # For another Data Plane, `usage`; expired, `unauthenticated`: refused before anything is sent.
@@ -731,18 +743,45 @@ def test_a_token_given_is_refused_unless_it_is_the_one_its_key_and_destination_n
         (elsewhere, ('validation', 'usage'), f'the token given is not for {DATA_PLANE}: its `aud` names another'),
         (ended, ('authorization', 'unauthenticated'), f'the token given expired at {expired_at}: a token given'),
     ):
-        with _client(planes, Credential.from_token(token, key=path)) as client:
+        with _client(planes, Credential.from_token(token, key=key)) as client:
             refusal = _refused(lambda client=client: client.evaluate(_ask()))
         assert (refusal.error_class, refusal.code) == refused and says in refusal.message, refusal.message
     assert not planes.data_seen.requests and not planes.token_asks
     # An `aud` of one element is the Plane it names.
     listed = token_of({'aud': [DATA_PLANE], 'exp': later, 'cnf': {'jkt': key.jkt}})
-    with _client(planes, Credential.from_token(listed, key=path)) as client:
+    with _client(planes, Credential.from_token(listed, key=key)) as client:
         assert client.evaluate(_ask()).decision
     assert planes.data_seen.requests[0]['authorization'] == f'DPoP {listed}' and not planes.token_asks
     # A token is a credential, never a header beside one.
     header = _refused(lambda: Client(planes.tls.url, headers={'Authorization': 'Bearer x'}))
     assert header.code == 'usage' and 'credential=Credential.from_token' in header.message
+
+
+def test_a_token_given_takes_its_key_or_its_certificate_as_objects(planes: Planes) -> None:
+    """D-G6-4: a token given comes with the SDK's in-memory ProofKey or Certificate, exactly one,
+    never a file's path; reading a PEM is the caller's, through ProofKey.from_pem and
+    Certificate.from_pem, which refuse what is no key."""
+    key = _proof_key()
+    cert, cert_key = planes.authority.credential('orders')
+    with open(cert, 'rb') as chain, open(cert_key, 'rb') as private:
+        certificate = Certificate.from_pem(chain.read(), private.read())
+    token = token_of({'aud': DATA_PLANE, 'exp': int(time.time()) + 600, 'cnf': {'jkt': key.jkt}})
+    one = 'a token given comes with the one key it is bound to: key=ProofKey for a DPoP token'
+    for arguments, says in (
+        ({}, one),
+        ({'key': key, 'cert': certificate}, one),
+        ({'key': cert_key}, 'key is the ProofKey a DPoP token is bound to: ProofKey.from_pem reads one'),
+        ({'cert': cert}, 'cert is the Certificate a certificate-bound token is bound to: Certificate.from_pem'),
+    ):
+        refusal = _refused(lambda arguments=arguments: Credential.from_token(token, **arguments))
+        assert (refusal.error_class, refusal.code) == ('validation', 'usage') and says in refusal.message
+    refusal = _refused(lambda: ProofKey.from_pem(b'-----BEGIN PRIVATE KEY-----\nnone\n-----END PRIVATE KEY-----\n'))
+    assert refusal.code == 'usage' and 'not an unencrypted PEM private key' in refusal.message
+    with open(cert_key, 'rb') as private:
+        assert ProofKey.from_pem(private.read()).jkt == certificate.proof_key.jkt
+    with _client(planes, Credential.from_token(token, key=key)) as client:
+        assert client.evaluate(_ask()).decision
+    assert planes.data_seen.requests[0]['authorization'] == f'DPoP {token}' and not planes.token_asks
 
 
 # The Platform Plane, for a credential that exchanges.
