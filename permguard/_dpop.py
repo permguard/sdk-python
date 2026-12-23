@@ -3,11 +3,11 @@
 
 """DPoP proofs (RFC 9449) and key thumbprints (RFC 7638).
 
-A proof is a JWT of ``typ`` ``dpop+jwt`` signed with the key a token is bound to: the attestation's
-own key, checked to be its certificate's, or the EC P-256 key an access key's client generates and
-keeps in memory. It names the method and the URL called (``htm``, ``htu``), the access token's
-SHA-256 (``ath``) toward a Plane, none toward the token endpoint, and the replica's nonce once one
-was given.
+A proof is a JWT of ``typ`` ``dpop+jwt`` signed with the key a token is bound to, a credential's proof
+key: a certificate's own key, checked to be its certificate's, the EC P-256 key a JWT credential
+makes and keeps in memory, or the key a token given is bound to. It names the method and the URL
+called (``htm``, ``htu``), the access token's SHA-256 (``ath``) toward a Plane, none toward the
+token endpoint, and the replica's nonce once one was given.
 """
 
 from __future__ import annotations

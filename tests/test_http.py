@@ -150,7 +150,7 @@ def test_an_http_endpoint_path_is_where_its_calls_go(http_endpoint: Tuple[str, T
 
 @pytest.mark.parametrize('name', ['Authorization', 'authorization', 'DPoP'])
 def test_a_credential_is_never_a_static_header(name: str) -> None:
-    """One credential per client: a token is given as credentials, never beside them as a header."""
+    """One credential per client: a token is given as its credential, never beside it as a header."""
     with pytest.raises(Refusal) as caught:
         Client('https://pdp.example', headers={name: 'Bearer test'})
     assert (caught.value.error_class, caught.value.code) == ('validation', 'usage')

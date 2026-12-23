@@ -17,8 +17,9 @@ class Refusal(Exception):
     in the client is a refusal too, the same on HTTP and gRPC and in every Permguard SDK: class
     `unavailable`, code `timeout` when the call's timeout passed, code `connect_failed` when the plane
     could not be reached (BUG-0284). A credential misconfigured is class `validation`, code
-    `usage`; an access key or a token toward a listener that asks for a client certificate,
-    `tls_client_certificate_required`; a token the Authority Plane issued other than the one asked,
+    `usage`; a credential that shows no certificate toward a listener that asks for one,
+    `tls_client_certificate_required`; a token the Authority Plane issued, or a credential gave,
+    other than the one asked,
     class `authorization`, code `unauthenticated`; an identifier, a reference or a resource not in
     its canonical form, `invalid_argument`, and a selector, `invalid_selector`; a server whose
     certificate does not name the expected identifier (`expect_identifier`), class `conflict`, code

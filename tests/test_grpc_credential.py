@@ -18,9 +18,21 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from permguard import Client, Credentials, EvaluateRequest, Refusal
+from permguard import Client, Credential, EvaluateRequest, Refusal
 from permguard.data.v1 import pdp_pb2, pdp_pb2_grpc
-from tests._planes import DATA_PLANE, ORDERS, Authority, Planes, claims_of, key_pem, pem, verify_proof, x5t
+from tests._planes import (
+    BILLING,
+    DATA_PLANE,
+    ORDERS,
+    Authority,
+    Planes,
+    claims_of,
+    jwt_of,
+    key_pem,
+    pem,
+    verify_proof,
+    x5t,
+)
 
 SVID = 'spiffe://localhost/ns/checkout/sa/checkout'
 
@@ -83,18 +95,18 @@ def _ask() -> EvaluateRequest:
 
 
 @pytest.mark.parametrize('mutual', [False, True])
-def test_an_attestation_over_grpc_takes_the_listeners_profile(planes: Planes, mutual: bool) -> None:
+def test_a_certificate_over_grpc_takes_the_listeners_profile(planes: Planes, mutual: bool) -> None:
     """A gRPC channel learns its listener's profile from a handshake of its own: toward TLS a `jkt`
     token sent as `DPoP` with a proof as `dpop` metadata, the replica's nonce asked once per
     channel; toward mTLS an `x5t#S256` token beside the same certificate."""
-    cert, key = planes.authority.attestation('orders')
-    credentials = Credentials.from_files(cert=cert, key=key)
+    cert, key = planes.authority.credential('orders')
+    credential = Credential.from_files(cert=cert, key=key)
     server, plane, port = _serve(planes.authority, mutual)
     try:
         with Client(
             f'grpcs://localhost:{port}',
             resource=DATA_PLANE,
-            credentials=credentials,
+            credential=credential,
             ca_file=planes.authority.ca_file,
             platform_endpoint=planes.platform.url,
         ) as client:
@@ -108,23 +120,33 @@ def test_an_attestation_over_grpc_takes_the_listeners_profile(planes: Planes, mu
     assert ('proof' in planes.token_asks[0]) is not mutual
 
 
-def test_an_access_key_over_grpc_never_reaches_an_mtls_listener(planes: Planes) -> None:
-    secret = planes.authority.write('billing.key', b'access_key: pgak_b\nsecret_key: pgsk_s\n')
-    credentials = Credentials.from_secret_key_file(secret)
-    server, plane, port = _serve(planes.authority, True)
-    try:
-        with Client(
-            f'grpcs://localhost:{port}',
-            resource=DATA_PLANE,
-            credentials=credentials,
-            ca_file=planes.authority.ca_file,
-            platform_endpoint=planes.platform.url,
-        ) as client, pytest.raises(Refusal) as caught:
-            client.evaluate(_ask())
-    finally:
-        server.stop(grace=None).wait(timeout=5)
-    assert caught.value.code == 'tls_client_certificate_required'
-    assert not plane.seen and not planes.token_asks
+def test_a_jwt_over_grpc_takes_a_dpop_token_toward_tls_and_never_reaches_mtls(planes: Planes) -> None:
+    """Who can use mTLS: a JWT of an `oidc` source is exchanged with a DPoP proof and its token proved
+    by `dpop` metadata toward a TLS listener; toward an mTLS one it has no certificate to show, and is
+    refused before anything is asked or sent."""
+    credential = Credential.from_jwt_provider(lambda: jwt_of({'sub': 'pipeline/billing'}))
+    for mutual in (False, True):
+        server, plane, port = _serve(planes.authority, mutual)
+        try:
+            with Client(
+                f'grpcs://localhost:{port}',
+                resource=DATA_PLANE,
+                credential=credential,
+                ca_file=planes.authority.ca_file,
+                platform_endpoint=planes.platform.url,
+            ) as client:
+                if mutual:
+                    with pytest.raises(Refusal) as caught:
+                        client.evaluate(_ask())
+                    assert caught.value.code == 'tls_client_certificate_required'
+                    assert not plane.seen and len(planes.token_asks) == 1
+                else:
+                    assert client.evaluate(_ask()).decision
+                    assert [seen['scheme'] for seen in plane.seen] == ['DPoP', 'DPoP']
+                    assert claims_of(plane.seen[-1]['token'])['sub'] == BILLING
+                    assert planes.token_asks[0]['proof']['jkt'] == credential.proof_key().jkt
+        finally:
+            server.stop(grace=None).wait(timeout=5)
 
 
 def _field(number: int, data: bytes) -> bytes:
@@ -181,11 +203,11 @@ def test_an_svid_from_the_workload_api_is_the_credential(planes: Planes) -> None
     """SDKs, SPIFFE: the X.509-SVID the Workload API gives is shown at `/token` and on the wire."""
     api = WorkloadApi([_svid(planes.authority, SVID)])
     try:
-        credentials = Credentials.from_spiffe(api.socket)
+        credential = Credential.from_spiffe(api.socket)
         with Client(
             planes.mtls.url,
             resource=DATA_PLANE,
-            credentials=credentials,
+            credential=credential,
             ca_file=planes.authority.ca_file,
             platform_endpoint=planes.platform.url,
         ) as client:
@@ -204,12 +226,12 @@ def test_the_workload_api_gives_the_one_svid_named(planes: Planes) -> None:
     other = 'spiffe://localhost/ns/checkout/sa/other'
     api = WorkloadApi([_svid(planes.authority, SVID), _svid(planes.authority, other)])
     try:
-        several = Credentials.from_spiffe(api.socket)
+        several = Credential.from_spiffe(api.socket)
         with pytest.raises(Refusal) as caught:
-            several._attestation.current()  # type: ignore[union-attr]
+            several.certificate()
         assert caught.value.code == 'usage' and 'gives 2 SVIDs' in caught.value.message
-        named = Credentials.from_spiffe(api.socket, spiffe_id=other)
-        assert named._attestation.current().identifier == other  # type: ignore[union-attr]
+        named = Credential.from_spiffe(api.socket, spiffe_id=other).certificate()
+        assert named is not None and named.identifier == other
     finally:
         api.close()
     assert os.path.basename(api.socket) == 'agent.sock'

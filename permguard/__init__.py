@@ -14,8 +14,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from permguard._dpop import ProofKey
+from permguard._tokens import TokenEndpoint
 from permguard.client import Client
-from permguard.credentials import Credentials
+from permguard.credential import Certificate, Credential, Token, TokenRequest
 from permguard.errors import Refusal
 from permguard.identifiers import Identifier, Prefix, Reference, Resource, Selector
 from permguard.models import (
@@ -43,9 +45,10 @@ from permguard.models import (
 __all__ = [
     'Action',
     'Attestation',
+    'Certificate',
     'Client',
     'Configuration',
-    'Credentials',
+    'Credential',
     'Decision',
     'DecisionContext',
     'Endpoints',
@@ -61,6 +64,7 @@ __all__ = [
     'PartitionInput',
     'PartitionInputs',
     'Prefix',
+    'ProofKey',
     'Reason',
     'Reference',
     'Refusal',
@@ -68,4 +72,7 @@ __all__ = [
     'ResponseSigning',
     'Selector',
     'StoreScope',
+    'Token',
+    'TokenEndpoint',
+    'TokenRequest',
 ]

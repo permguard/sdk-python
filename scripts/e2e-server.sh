@@ -20,10 +20,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 offset="${E2E_PORT_OFFSET:-0}"
 port() { echo $(($1 + offset)); }
-# The development identifiers config.local.yml gives its Planes and its two people.
+# The development identifiers config.local.yml gives its Planes; its administrator is the identity
+# `administrator` of the tenant `administration`, proved by the Identity Source `local`.
 control_plane="permguard://localhost/global/local/control-plane/local"
 platform_plane="permguard://localhost/global/local/platform-plane"
-administrator="permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator"
 
 binaries() {
   local work="$1"
@@ -56,14 +56,14 @@ configure() {
   for p in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
     perl -pi -e "s/(127\.0\.0\.1|localhost):${p}\b/\$1:$(port $p)/g" "$work/config.yml"
   done
-  # The Control and Data Plane on TLS, each serving its own attestation, which the CLI proves by its
+  # The Control and Data Plane on TLS, each serving its own credential, which the CLI proves by its
   # URI SAN: a credential is presented over TLS only.
   python3 - "$work/config.yml" "$(port 6443)" "$(port 7443)" <<'PYTHON'
 import re, sys
 path, control, data = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(path).read()
-for plane, port, attestation in (('controlPlane', control, 'control-plane'), ('dataPlane', data, 'data-plane')):
-    tls = '      tls:\n        cert: tls/%s.pem\n        key: tls/%s.key\n' % (attestation, attestation)
+for plane, port, credential in (('controlPlane', control, 'control-plane'), ('dataPlane', data, 'data-plane')):
+    tls = '      tls:\n        cert: tls/%s.pem\n        key: tls/%s.key\n' % (credential, credential)
     listener = re.compile(r'(%s:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)'
                           r'(    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)' % (plane, port, port))
     replaced, count = listener.subn(
@@ -97,20 +97,22 @@ publish() {
     fi
     sleep 1
   done
-  # The development administrator, attested by the volume's local authority; the catalog's
-  # commands name the Control Plane, a workspace's reach it through its remote.
+  # The development administrator, its certificate the credential, which the Identity Source
+  # `local` vouches for; the catalog's commands name the Control Plane, a workspace's reach it
+  # through its remote.
   ws() {
     PERMGUARD_CONFIG="$work/cli.yml" PERMGUARD_TLS_CA_FILE="$tls/ca.pem" \
-      PERMGUARD_TLS_CERT_FILE="$tls/administrator.pem" PERMGUARD_TLS_KEY_FILE="$tls/administrator.key" \
+      PERMGUARD_CREDENTIAL_CERT="$tls/administrator.pem" PERMGUARD_CREDENTIAL_KEY="$tls/administrator.key" \
       PERMGUARD_PLATFORM_ENDPOINT="$platform" PERMGUARD_PLATFORM_ANCHOR="$tls/ca.pem" PERMGUARD_PLATFORM="$platform_plane" \
       "$work/bin/permguard" "$@"
   }
   pg() { PERMGUARD_CONTROL_PLANE="$control_plane" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" ws "$@"; }
-  pg authority rights set "$administrator" --resource "$control_plane" \
-    --scope "zone-manager@plane/control/*" \
-    --scope "ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*" > /dev/null
-  # The first call after a change of rights may meet the token it revoked: it is dropped, and the
-  # next asks a new one.
+  pg authority identities permissions attach administrator --tenant administration --resource "$control_plane" \
+    --permission "zone-manager@plane/control/*" \
+    --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+    --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" > /dev/null
+  # The first call after a permission is attached may meet the token it revoked: it is dropped,
+  # and the next asks a new one.
   pg zones create e2e > /dev/null 2>&1 || pg zones create e2e > /dev/null
   pg ledgers create policies --zone e2e > /dev/null
   mkdir -p "$work/ws"

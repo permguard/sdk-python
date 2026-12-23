@@ -13,7 +13,7 @@ from permguard._grpc_transport import GRPCTransport
 from permguard._http_transport import HTTPTransport
 from permguard._tokens import Authorizer
 from permguard._transport import Transport
-from permguard.credentials import Credentials, jwt_parts, platform_endpoint_of
+from permguard.credential import Credential, platform_endpoint_of
 from permguard.identifiers import Identifier
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
@@ -27,10 +27,10 @@ class Client:
     ``resource`` is the Data Plane's identifier, the destination every token is asked for: the SDK
     never takes it from what the server says, and trusts the server by its DNS name. With
     ``expect_identifier`` the server's certificate must also name ``resource`` as its one URI SAN,
-    checked before anything is sent, so a decision is proved to come from that Plane. With
-    ``credentials`` the client gets its tokens itself, of the profile the listener's handshake tells,
-    at the Authority Plane the Platform Plane names (``platform_endpoint``,
-    ``PERMGUARD_PLATFORM_ENDPOINT`` when left out), and renews them before they expire.
+    checked before anything is sent, so a decision is proved to come from that Plane. With a
+    ``credential`` the client asks it the token of the profile the listener's handshake tells, holds
+    it and asks again before it expires; a built-in credential exchanges at the Authority Plane the
+    Platform Plane names (``platform_endpoint``, ``PERMGUARD_PLATFORM_ENDPOINT`` when left out).
     """
 
     def __init__(
@@ -38,7 +38,7 @@ class Client:
         endpoint: str,
         *,
         resource: Optional[str] = None,
-        credentials: Optional[Credentials] = None,
+        credential: Optional[Credential] = None,
         timeout: float = 5.0,
         headers: Optional[Mapping[str, str]] = None,
         ca_file: Optional[str] = None,
@@ -56,7 +56,7 @@ class Client:
         held_headers = dict(headers or {})
         for name in held_headers:
             if name.lower() in _CREDENTIAL_HEADERS:
-                raise usage(f'the {name} header is a credential: give it as credentials=Credentials.from_token(...)')
+                raise usage(f'the {name} header is a credential: give it as credential=Credential.from_token(...)')
         if resource is not None:
             destination = Identifier.parse(resource)
             if destination.kind != 'data-plane':
@@ -73,21 +73,16 @@ class Client:
             # before any connection; every connection reads it again.
             _tls.authorities(ca_file)
         authorizer: Optional[Authorizer] = None
-        if credentials is not None:
+        if credential is not None:
+            if not isinstance(credential, Credential):
+                raise usage('a credential is a permguard.Credential: a built-in, or a subclass of it')
             if scheme not in ('https', 'grpcs'):
                 raise usage('a credential is presented only over TLS: the endpoint is https:// or grpcs://')
             if resource is None:
-                raise usage(
-                    "a credential's tokens are for one Data Plane, named by its identifier: resource=; a given "
-                    "token's audience is checked against it before it is sent"
-                )
-            if credentials._token is not None:
-                parts = jwt_parts(credentials._token)
-                audience = parts[1].get('aud') if parts is not None else None
-                if audience != str(Identifier.parse(resource)):
-                    raise usage(f'the token given is not for {resource}: its `aud` names another destination')
-            platform = None if credentials._token is not None else platform_endpoint_of(platform_endpoint)
-            authorizer = Authorizer(credentials, resource, ca_file, timeout, platform)
+                raise usage("a credential's tokens are for one Data Plane, named by its identifier: resource=")
+            authorizer = Authorizer(
+                credential, str(Identifier.parse(resource)), ca_file, timeout, platform_endpoint_of(platform_endpoint)
+            )
         if scheme in ('http', 'https'):
             self._transport: Transport = HTTPTransport(
                 parsed, timeout, held_headers, ca_file, authorizer, expected=resource if expect_identifier else None

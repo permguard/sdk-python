@@ -33,6 +33,9 @@ AUTHORITY = 'permguard://localhost/global/local/authority-plane'
 PLATFORM = 'permguard://localhost/global/local/platform-plane'
 DATA_PLANE = 'permguard://localhost/global/local/data-plane/dp-01'
 ORDERS = 'permguard://localhost/global/local/application/orders'
+#: The Permguard ID a JWT of the test issuer maps to: a workload of the tenant `application` (D35).
+BILLING = 'permguard://localhost/global/local/authority-plane/tenants/application/workload/billing'
+JWT_BEARER = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 
 
 def _now() -> dt.datetime:
@@ -50,7 +53,7 @@ def key_pem(key: ec.EllipticCurvePrivateKey) -> bytes:
 
 
 class Authority:
-    """A CA that signs servers for ``localhost`` and attestations with URI SANs."""
+    """A CA that signs servers for ``localhost`` and credentials with URI SANs."""
 
     def __init__(self, directory: str, constraints: Optional[x509.NameConstraints] = None) -> None:
         """``constraints``, when given, are the CA's critical name constraints."""
@@ -116,8 +119,8 @@ class Authority:
             builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
         return builder.sign(self.key, hashes.SHA256()), key
 
-    def attestation(self, name: str, uris: Tuple[str, ...] = (ORDERS,), **kwargs: Any) -> Tuple[str, str]:
-        """An attestation's two files, the key readable by its owner only."""
+    def credential(self, name: str, uris: Tuple[str, ...] = (ORDERS,), **kwargs: Any) -> Tuple[str, str]:
+        """A certificate's two files, its chain to the CA and its key, readable by its owner only."""
         certificate, key = self.issue(uris=uris, **kwargs)
         return self.write(f'{name}.pem', pem(certificate) + pem(self.certificate), 0o644), self.write(
             f'{name}.key', key_pem(key)
@@ -125,7 +128,7 @@ class Authority:
 
     def server_context(self, client_auth: ssl.VerifyMode, uris: Tuple[str, ...] = ()) -> ssl.SSLContext:
         """A listener's context: the server certificate for ``localhost``, naming ``uris`` beside it
-        when a Plane serves its attestation."""
+        when a Plane serves its credential."""
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         certificate, key = self.issue(dns='localhost', uris=uris) if uris else self.server
         name = 'named' if uris else 'server'
@@ -171,6 +174,12 @@ def verify_proof(proof: str, method: str, url: str, token: Optional[str]) -> Dic
 def token_of(claims: Dict[str, Any]) -> str:
     """An access token as the Authority Plane issues one; its signature is the Planes' to check."""
     header = b64url(json.dumps({'alg': 'EdDSA', 'typ': 'at+jwt'}).encode())
+    return f'{header}.{b64url(json.dumps(claims).encode())}.c2lnbmF0dXJl'
+
+
+def jwt_of(claims: Dict[str, Any]) -> str:
+    """A JWT as an issuer of an `oidc` source writes one; its signature is the Authority Plane's to check."""
+    header = b64url(json.dumps({'alg': 'ES256', 'typ': 'JWT', 'kid': 'k1'}).encode())
     return f'{header}.{b64url(json.dumps(claims).encode())}.c2lnbmF0dXJl'
 
 
@@ -251,7 +260,8 @@ class Planes:
         self.claims_override: Dict[str, Any] = {}
         self.answer_override: Dict[str, Any] = {}
         self.lifetime = 600
-        self.binds_every_token = False
+        # The JWTs the token endpoint admitted: one presented again is refused, as a spent JWT is.
+        self.spent: List[str] = []
         # A refusal the token endpoint answers every ask with: a status and its OAuth error.
         self.token_refusal: Optional[Tuple[int, Dict[str, Any]]] = None
         self.ask_nonce_at_token = False
@@ -261,7 +271,7 @@ class Planes:
         self.authority_plane = _Server(self._token, authority.server_context(ssl.CERT_OPTIONAL))
         self.tls = _Server(self._data, authority.server_context(ssl.CERT_NONE))
         self.mtls = _Server(self._data, authority.server_context(ssl.CERT_REQUIRED))
-        # A TLS listener serving the Data Plane's attestation: its URI SAN names the Plane.
+        # A TLS listener serving the Data Plane's credential: its URI SAN names the Plane.
         self.named = _Server(self._data, authority.server_context(ssl.CERT_NONE, (DATA_PLANE,)))
         self.platform_document = {
             'version': 1,
@@ -288,13 +298,23 @@ class Planes:
         length = int(request.headers.get('Content-Length', '0'))
         form = {name: values[0] for name, values in parse_qs(request.rfile.read(length).decode('ascii')).items()}
         peer = request.connection.getpeercert(binary_form=True)
-        ask: Dict[str, Any] = {'form': form, 'basic': request.headers.get('Authorization'), 'peer': peer}
+        ask: Dict[str, Any] = {'form': form, 'authorization': request.headers.get('Authorization'), 'peer': peer}
         self.token_asks.append(ask)
         if self.token_refusal is not None:
             answer(request, *self.token_refusal)
             return
         claims: Dict[str, Any] = {'iss': ISSUER, 'aud': form['resource'], 'exp': int(time.time()) + self.lifetime}
         proof = request.headers.get('DPoP')
+        assertion = form.get('client_assertion')
+        if assertion is not None:
+            # A client assertion alone authenticates the client: no certificate, no client_id.
+            assert form['client_assertion_type'] == JWT_BEARER and not peer and 'client_id' not in form, ask
+            if proof is None:
+                answer(request, 400, {'error': 'invalid_dpop_proof', 'error_description': 'send a DPoP proof'})
+                return
+            if assertion in self.spent:
+                answer(request, 401, {'error': 'invalid_client'})
+                return
         if proof is not None:
             checked = verify_proof(proof, 'POST', self.authority_plane.url + '/authority/v1/token', None)
             ask['proof'] = checked
@@ -310,14 +330,9 @@ class Planes:
             assert form['client_id'] == uri.get_values_for_type(x509.UniformResourceIdentifier)[0]
             claims['sub'] = form['client_id']
         else:
-            assert request.headers['Authorization'].startswith('Basic ')
-            assert 'client_id' not in form
-            if self.binds_every_token and proof is None:
-                answer(request, 400, {'error': 'invalid_dpop_proof', 'error_description': 'send a DPoP proof'})
-                return
-            claims['sub'] = (
-                'permguard://localhost/global/local/authority-plane/tenants/application/service-account/billing'
-            )
+            assert assertion is not None and 'authorization' not in {name.lower() for name in request.headers}
+            self.spent.append(assertion)
+            claims['sub'] = BILLING
         claims.update(self.claims_override)
         payload = {
             'access_token': token_of(claims),

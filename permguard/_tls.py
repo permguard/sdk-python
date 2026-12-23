@@ -1,7 +1,7 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-"""TLS as the SDK speaks it: the server trusted by its DNS name, the client's attestation offered on
+"""TLS as the SDK speaks it: the server trusted by its DNS name, the client's certificate offered on
 the wire, and the listener's profile learnt from the handshake.
 
 A listener that requests a client certificate runs mTLS; one that does not runs TLS. The handshake
@@ -86,8 +86,8 @@ def context(
 def authorities(ca_file: str) -> str:
     """The authorities of ``ca_file``, PEM, read now: every certificate it holds must read, and an
     authority that constrains URI names is refused, naming the DNS form to use (``req1-iam-community.md``
-    Attestation, 1. Create the CA, as the server's own check). A TLS client refuses every certificate
-    with a URI SAN under a URI subtree, so no Plane serving its attestation could be reached: the
+    Credentials, 1. Create the CA, as the server's own check). A TLS client refuses every certificate
+    with a URI SAN under a URI subtree, so no Plane serving its credential could be reached: the
     constraint is never stripped, and verification never skipped."""
     try:
         with open(ca_file, 'rb') as file:
@@ -124,7 +124,7 @@ def check_no_uri_subtree(ca_file: str, certificate: x509.Certificate) -> None:
             'validation',
             USAGE,
             f'the CA file {ca_file}: `{subject}` constrains URI names, which TLS clients cannot verify: every '
-            'certificate with a URI SAN under it is refused, so no Plane serving its attestation could be reached; '
+            'certificate with a URI SAN under it is refused, so no Plane serving its credential could be reached; '
             'limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`',
         )
 
@@ -219,7 +219,7 @@ def certificate_asked(address: str) -> Refusal:
     return Refusal(
         'validation',
         TLS_CLIENT_CERTIFICATE_REQUIRED,
-        f'{address} asks for a client certificate, and this client signs in with an access key or a '
-        'token. Use a certificate (PERMGUARD_TLS_CERT_FILE, PERMGUARD_TLS_KEY_FILE), an SVID, or a '
-        'listener without mutual TLS.',
+        f'{address} asks for a client certificate, and the credential of this client shows none. Use a '
+        'certificate (PERMGUARD_CREDENTIAL_CERT, PERMGUARD_CREDENTIAL_KEY), an SVID '
+        '(PERMGUARD_CREDENTIAL_SPIFFE_SOCKET), or a listener without mutual TLS.',
     )
