@@ -114,7 +114,7 @@ def test_from_env_takes_the_one_credential_the_environment_names(authority: Auth
     chain = authority.write('chain.pem', pem(authority.certificate), 0o644)
     jwt = _jwt_file(authority)
     files = Credential.from_env({**PLATFORM, 'PERMGUARD_CREDENTIAL_CERT': cert, 'PERMGUARD_CREDENTIAL_KEY': key})
-    assert repr(files) == f'Credential(cert={cert!r})' and files.certificate().identifier == ORDERS  # type: ignore[union-attr]
+    assert repr(files) == f'Credential(cert={cert!r})' and files.certificate().client_id == ORDERS  # type: ignore[union-attr]
     chained = Credential.from_env(
         {'PERMGUARD_CREDENTIAL_CERT': cert, 'PERMGUARD_CREDENTIAL_KEY': key, 'PERMGUARD_CREDENTIAL_CHAIN': chain}
     )
@@ -205,11 +205,15 @@ def test_a_private_key_or_a_jwt_others_can_read_is_refused(authority: Authority)
     assert f'the JWT file {jwt}: may be read by others than its owner: chmod 600 it' in refusal.message
 
 
-def test_a_certificate_names_exactly_one_identifier_with_its_own_key(authority: Authority) -> None:
-    for uris in ((), (ORDERS, 'permguard://localhost/global/local/application/other')):
-        cert, key = authority.credential('many', uris=uris)
-        refusal = _refused(lambda cert=cert, key=key: Credential.from_files(cert=cert, key=key))
-        assert f'{len(uris)} URI SANs' in refusal.message
+def test_a_certificate_names_at_most_one_permguard_id_with_its_own_key(authority: Authority) -> None:
+    """An external PKI: a certificate naming two Permguard IDs is refused, from its files and given
+    with a token alike; a credential proves one."""
+    cert, key = authority.credential('many', uris=(ORDERS, 'permguard://localhost/global/local/application/other'))
+    refusal = _refused(lambda: Credential.from_files(cert=cert, key=key))
+    assert refusal.code == 'usage' and '2 Permguard IDs' in refusal.message
+    with open(cert, 'rb') as chain, open(key, 'rb') as own:
+        refusal = _refused(lambda: Certificate.from_pem(chain.read(), own.read()))
+    assert refusal.code == 'usage' and '2 Permguard IDs' in refusal.message
     cert, _ = authority.credential('orders')
     _, other = authority.credential('other')
     assert 'not the key of its certificate' in _refused(lambda: Credential.from_files(cert=cert, key=other)).message
@@ -293,6 +297,32 @@ def test_a_certificate_toward_an_mtls_listener_is_bound_to_its_certificate(plane
     token = seen['authorization'].split(' ', 1)[1]
     assert seen['authorization'].startswith('Bearer ') and seen['proof'] is None
     assert claims_of(token)['cnf'] == {'x5t#S256': x5t(seen['peer'])} and seen['peer'] == ask['peer']
+
+
+@pytest.mark.parametrize(
+    ('uris', 'client_dns', 'client_id'),
+    [
+        ((), ('orders.apps.acme.internal',), None),
+        (('https://id.acme.internal/app/orders',), (), None),
+        (('https://id.acme.internal/app/orders', ORDERS), ('orders.acme.com',), ORDERS),
+        ((ORDERS,), (), ORDERS),
+    ],
+)
+def test_a_certificate_sends_a_client_id_only_when_it_names_a_permguard_id(
+    planes: Planes, uris: Tuple[str, ...], client_dns: Tuple[str, ...], client_id: Optional[str]
+) -> None:
+    """An external PKI, 5. Exchange it for a token (step 4): a certificate an external PKI names by
+    its own names, DNS names or a URI of its own, is read and asks its token with no `client_id`, its
+    source's rules naming it; one with its `permguard://` URI SAN among them sends that Permguard ID."""
+    credential = _files(planes, uris=uris, client_dns=client_dns)
+    shown = credential.certificate()
+    assert shown is not None and shown.client_id == client_id
+    for listener in ('tls', 'mtls'):
+        with _client(planes, credential, listener) as client:
+            assert client.evaluate(_ask()).decision
+    assert len(planes.token_asks) == 2
+    for ask in planes.token_asks:
+        assert ask['peer'] and ask['form'].get('client_id') == client_id, ask
 
 
 @pytest.mark.parametrize(
@@ -600,7 +630,7 @@ def test_the_x5t_is_the_certificate_in_der(authority: Authority) -> None:
     with open(cert, 'rb') as file:
         leaf = x509.load_pem_x509_certificates(file.read())[0]
     assert shown.x5t == x5t(leaf.public_bytes(serialization.Encoding.DER))
-    assert shown.identifier == ORDERS and 'PRIVATE' not in repr(shown)
+    assert shown.client_id == ORDERS and 'PRIVATE' not in repr(shown)
 
 
 def test_a_ca_file_that_constrains_uri_names_is_refused(tmp_path: Any) -> None:
@@ -1010,5 +1040,5 @@ def test_the_proof_key_and_its_certificate_are_one_key(authority: Authority) -> 
     """A certificate's proof key is its own key: its thumbprint is the one a DPoP token names."""
     certificate, key = authority.issue(uris=(ORDERS,))
     shown = Certificate.from_pem(pem(certificate), key_pem(key))
-    assert shown.proof_key.jkt == ProofKey(key).jkt and shown.identifier == ORDERS
+    assert shown.proof_key.jkt == ProofKey(key).jkt and shown.client_id == ORDERS
     assert dt.datetime.fromtimestamp(shown.not_after, dt.timezone.utc) <= certificate.not_valid_after_utc

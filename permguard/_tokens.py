@@ -18,8 +18,12 @@ never outlives the certificate shown. While the Authority Plane is unavailable (
 
 | Exchange                    | At ``/authority/v1/token``                                                        |
 | --------------------------- | --------------------------------------------------------------------------------- |
-| ``exchange_certificate()``  | ``tls_client_auth``: the certificate on the connection, ``client_id`` its URI SAN |
+| ``exchange_certificate()``  | ``tls_client_auth``: the certificate shown, ``client_id`` when it names one       |
 | ``exchange_assertion(jwt)`` | ``private_key_jwt``: the JWT as a client assertion, a DPoP proof of the proof key |
+
+A certificate's ``client_id`` is the Permguard ID its one ``permguard://`` URI SAN names, or an
+SVID's SPIFFE ID; a certificate an external PKI names by its own names sends none, and its Identity
+Source's rules map it (``req1-iam-community.md`` 5. Exchange it for a token, step 4).
 """
 
 from __future__ import annotations
@@ -115,12 +119,14 @@ class TokenEndpoint:
     def exchange_certificate(self) -> Token:
         """A token for the certificate the connection shows, presented at ``/token`` on a connection
         that shows it (RFC 8705, ``tls_client_auth``), with a DPoP proof of the proof key when the
-        binding is ``dpop``."""
+        binding is ``dpop``; ``client_id`` its Permguard ID or SPIFFE ID when it names one."""
         if self._shown is None:
             raise usage(
                 'exchange_certificate presents the certificate the connection shows: this credential shows none'
             )
-        form = {'grant_type': 'client_credentials', 'resource': self._resource, 'client_id': self._shown.identifier}
+        form = {'grant_type': 'client_credentials', 'resource': self._resource}
+        if self._shown.client_id is not None:
+            form['client_id'] = self._shown.client_id
         return self._exchange(form, (self._shown.chain_pem, self._shown.key_pem))
 
     def exchange_assertion(self, jwt: str) -> Token:
@@ -239,7 +245,7 @@ def _token_refusal(answer: _https.Answer, shown: Optional[Certificate]) -> Refus
     if code == 'invalid_client':
         # The Authority Plane names no source on the wire (SEC-053): what it may be is said here.
         description = (
-            f'the Authority Plane did not accept the certificate of {shown.identifier}: no Identity Source the '
+            f'the Authority Plane did not accept the certificate of {shown.named}: no Identity Source the '
             'identity of its longest match admits vouches for it, it is outside its dates or revoked, or the '
             'identity is not active'
             if shown is not None
@@ -323,7 +329,7 @@ class Authorizer:
                     raise Refusal(
                         'validation',
                         _tls.USAGE,
-                        f'the certificate of {shown.identifier} expired at {utc(shown.not_after)}: no new token is '
+                        f'the certificate of {shown.named} expired at {utc(shown.not_after)}: no new token is '
                         'asked with it; renew the certificate',
                     )
                 endpoint = TokenEndpoint(

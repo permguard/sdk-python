@@ -235,6 +235,9 @@ Before it asks a token, the SDK refuses with `usage` a `resource` outside the Au
 
 Files are read when the credential is made, so a missing or wrong one is refused at start, and again when they change, an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
 While what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
+At the token endpoint a certificate's `client_id` is the Permguard ID its one `permguard://` URI SAN names, and an SVID's its SPIFFE ID.
+A certificate an external PKI names by its own names alone, DNS names or a URI of its own, carries no Permguard ID: it is sent without a `client_id`, and its Identity Source's mapping rules name it at the Authority Plane.
+A certificate naming two Permguard IDs is refused when the credential is made: a credential proves one.
 A certificate or an SVID is always offered on the wire, and the token takes the profile of the listener, learnt from the handshake:
 
 | Listener                               | Token                    | Sent as                                                          |

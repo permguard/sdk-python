@@ -42,6 +42,7 @@ from permguard._dpop import ProofKey, b64url
 from permguard._files import Watched, read, usage
 from permguard._workload_api import SOCKET_VARIABLE, WorkloadApi
 from permguard.errors import Refusal
+from permguard.identifiers import SCHEME
 
 if TYPE_CHECKING:
     from permguard._tokens import TokenEndpoint
@@ -60,13 +61,18 @@ ACCESS_TOKEN_TYPE = 'at+jwt'
 
 @dataclass(frozen=True)
 class Certificate:
-    """A certificate with its chain and its own key, as a connection shows it: the one identifier
-    its URI SAN names, the SHA-256 of its DER (``cnf.x5t#S256``), when it ends, and its key as the
-    key DPoP proofs are signed with. Build one with :meth:`from_pem`."""
+    """A certificate with its chain and its own key, as a connection shows it: its ``client_id`` at
+    the token endpoint, the SHA-256 of its DER (``cnf.x5t#S256``), when it ends, and its key as the
+    key DPoP proofs are signed with. Build one with :meth:`from_pem`.
+
+    Its ``client_id`` is the Permguard ID its one ``permguard://`` URI SAN names, or an X.509-SVID's
+    SPIFFE ID; a certificate an external PKI names by its own names, a URI or a DNS name its
+    Identity Source's rules map, names none, ``None``, and is sent without one
+    (``req1-iam-community.md`` An external PKI, 5. Exchange it for a token, step 4)."""
 
     chain_pem: bytes
     key_pem: bytes
-    identifier: str
+    client_id: Optional[str]
     x5t: str
     not_after: int
     proof_key: ProofKey
@@ -75,16 +81,37 @@ class Certificate:
     @classmethod
     def from_pem(cls, chain_pem: bytes, key_pem: bytes) -> Certificate:
         """The certificate of ``chain_pem``, the certificate first and its intermediates after it,
-        and ``key_pem``, its unencrypted private key: exactly one URI SAN, and its own key."""
+        and ``key_pem``, its unencrypted private key: refused when it names two Permguard IDs as
+        URI SANs, or the key is not its own."""
         return certificate_of(chain_pem, key_pem, 'the certificate')
 
+    @property
+    def named(self) -> str:
+        """What a message names the certificate by: its ``client_id``, else its thumbprint."""
+        return self.client_id or f'the certificate x5t#S256 {self.x5t}'
+
     def __repr__(self) -> str:
-        return f'Certificate(identifier={self.identifier!r}, x5t={self.x5t!r}, not_after={self.not_after})'
+        return f'Certificate(client_id={self.client_id!r}, x5t={self.x5t!r}, not_after={self.not_after})'
 
 
 def _digest(chain_pem: bytes, key_pem: bytes) -> bytes:
     """What tells one certificate from another: another digest is another certificate."""
     return hashlib.sha256(chain_pem + b'\0' + key_pem).digest()
+
+
+def _client_id_of(uris: list[str]) -> Optional[str]:
+    """The ``client_id`` a certificate whose URI SANs are ``uris`` is asked a token with: its one
+    ``permguard://`` URI SAN, the Permguard ID it names; an X.509-SVID's SPIFFE ID, its one URI SAN;
+    none for a certificate an external PKI names by its own names, a URI or a DNS name the rules of
+    its Identity Source map. Two Permguard IDs are refused: a credential proves one."""
+    named = [uri for uri in uris if uri.startswith(SCHEME)]
+    if len(named) > 1:
+        raise ValueError(f'the certificate names {len(named)} Permguard IDs as URI SANs: a credential proves one')
+    if named:
+        return named[0]
+    if len(uris) == 1 and uris[0].startswith('spiffe://'):
+        return uris[0]
+    return None
 
 
 def certificate_of(chain_pem: bytes, key_pem: bytes, named: str) -> Certificate:
@@ -99,11 +126,10 @@ def certificate_of(chain_pem: bytes, key_pem: bytes, named: str) -> Certificate:
         uris = names.get_values_for_type(x509.UniformResourceIdentifier)
     except x509.ExtensionNotFound:
         uris = []
-    if len(uris) != 1:
-        raise usage(
-            f'{named}: the certificate holds {len(uris)} URI SANs: a credential holds exactly one, '
-            "the workload's identifier"
-        )
+    try:
+        client_id = _client_id_of(uris)
+    except ValueError as error:
+        raise usage(f'{named}: {error}') from error
     try:
         key = serialization.load_pem_private_key(key_pem, password=None)
     except (TypeError, ValueError) as error:
@@ -121,7 +147,7 @@ def certificate_of(chain_pem: bytes, key_pem: bytes, named: str) -> Certificate:
     return Certificate(
         chain_pem=chain_pem,
         key_pem=key_pem,
-        identifier=uris[0],
+        client_id=client_id,
         x5t=b64url(hashlib.sha256(der).digest()),
         not_after=int(leaf.not_valid_after_utc.timestamp()),
         proof_key=proof_key,
@@ -219,7 +245,7 @@ class Credential(abc.ABC):
 
     @classmethod
     def from_files(cls, *, cert: str, key: str, chain: Optional[str] = None) -> Credential:
-        """A certificate whose one URI SAN is the client's identifier and its private key, PEM files
+        """A certificate and its private key, PEM files
         read again when they change, the key's readable by its owner only; ``chain``, its
         intermediates up to its Identity Source's CA."""
         if not cert or not key:

@@ -231,7 +231,7 @@ def test_the_workload_api_gives_the_one_svid_named(planes: Planes) -> None:
             several.certificate()
         assert caught.value.code == 'usage' and 'gives 2 SVIDs' in caught.value.message
         named = Credential.from_spiffe(api.socket, spiffe_id=other).certificate()
-        assert named is not None and named.identifier == other
+        assert named is not None and named.client_id == other
     finally:
         api.close()
     assert os.path.basename(api.socket) == 'agent.sock'

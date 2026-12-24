@@ -98,9 +98,13 @@ class Authority:
         dns: Optional[str] = None,
         uris: Tuple[str, ...] = (),
         lifetime: dt.timedelta = dt.timedelta(days=1),
+        client_dns: Tuple[str, ...] = (),
     ) -> Tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+        """A server's certificate for ``dns``, else a client's naming ``uris`` and ``client_dns``, the
+        DNS names an external PKI names a workload by."""
         key = ec.generate_private_key(ec.SECP256R1())
         names: List[x509.GeneralName] = [x509.UniformResourceIdentifier(uri) for uri in uris]
+        names.extend(x509.DNSName(name) for name in client_dns)
         if dns is not None:
             names.append(x509.DNSName(dns))
         usage = [ExtendedKeyUsageOID.SERVER_AUTH] if dns is not None else [ExtendedKeyUsageOID.CLIENT_AUTH]
@@ -327,9 +331,15 @@ class Planes:
             claims['cnf'] = {'x5t#S256': x5t(peer)}
         if peer:
             certificate = x509.load_der_x509_certificate(peer)
-            uri = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-            assert form['client_id'] == uri.get_values_for_type(x509.UniformResourceIdentifier)[0]
-            claims['sub'] = form['client_id']
+            try:
+                names = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                uris = names.get_values_for_type(x509.UniformResourceIdentifier)
+            except x509.ExtensionNotFound:
+                uris = []
+            # A `client_id`, when sent, is one the certificate names; without one, the lab's source
+            # maps the PKI's own names to `orders`.
+            assert 'client_id' not in form or form['client_id'] in uris, ask
+            claims['sub'] = form.get('client_id', ORDERS)
         else:
             assert assertion is not None and 'authorization' not in {name.lower() for name in request.headers}
             self.spent.append(assertion)
