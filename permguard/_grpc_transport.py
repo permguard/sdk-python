@@ -12,7 +12,7 @@ import grpc
 from permguard import _tls
 from permguard._tokens import Authorizer
 from permguard._wire import configuration_from_proto, request_to_proto, response_from_proto
-from permguard.credentials import Attested
+from permguard.credential import Certificate
 from permguard.data.v1 import pdp_pb2, pdp_pb2_grpc
 from permguard.errors import Refusal
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
@@ -27,7 +27,7 @@ T = TypeVar('T')
 
 #: The channel connects to the data plane itself: no proxy of the environment (``grpc_proxy``,
 #: ``https_proxy``, ``http_proxy``) stands between it and the listener its connection is for, whose
-#: profile, attestation and DPoP nonce the connection carries.
+#: profile, certificate and DPoP nonce the connection carries.
 NO_PROXY = [('grpc.enable_http_proxy', 0)]
 
 
@@ -41,10 +41,10 @@ class _Channel:
     """One channel, what the listener's handshake told and the nonce its replica gave last: a gRPC
     channel stays on one replica, and pays the nonce's round trip once."""
 
-    def __init__(self, held: grpc.Channel, attested: Optional[Attested], listener: str) -> None:
+    def __init__(self, held: grpc.Channel, shown: Optional[Certificate], listener: str) -> None:
         self.held = held
         self.stub = pdp_pb2_grpc.PolicyDecisionPointStub(held)  # type: ignore[no-untyped-call]
-        self.attested = attested
+        self.shown = shown
         self.listener = listener
         self.nonce: Optional[str] = None
 
@@ -95,15 +95,13 @@ class GRPCTransport:
                 self._channel = None
 
     def _open(self) -> _Channel:
-        """The channel: the one held while the attestation it shows is the current one, else a new
+        """The channel: the one held while the certificate it shows is the current one, else a new
         one, so a certificate replaced or an SVID rotated is shown on a new connection, with a new
         token."""
-        attested = self._authorizer.attested() if self._authorizer is not None else None
+        shown = self._authorizer.certificate() if self._authorizer is not None else None
         with self._lock:
             held = self._channel
-            if held is not None and (
-                attested is None or held.attested is None or held.attested.digest == attested.digest
-            ):
+            if held is not None and (shown is None or held.shown is None or held.shown.digest == shown.digest):
                 return held
             if held is not None:
                 held.held.close()
@@ -111,11 +109,11 @@ class GRPCTransport:
             if not self._secure:
                 self._channel = _Channel(grpc.insecure_channel(self._target, options=NO_PROXY), None, _tls.TLS)
                 return self._channel
-            identity = (attested.chain_pem, attested.key_pem) if attested is not None else None
+            identity = (shown.chain_pem, shown.key_pem) if shown is not None else None
             listener = _tls.TLS
             if self._authorizer is not None:
                 # gRPC does its TLS itself: the listener's profile is learnt by a handshake of the
-                # client's own, to the same address, showing the same attestation.
+                # client's own, to the same address, showing the same certificate.
                 listener = _tls.probe(
                     self._host, self._port, timeout=self._timeout, ca_file=self._ca_file, identity=identity, alpn=['h2']
                 )
@@ -124,9 +122,7 @@ class GRPCTransport:
                 private_key=identity[1] if identity is not None else None,
                 certificate_chain=identity[0] if identity is not None else None,
             )
-            self._channel = _Channel(
-                grpc.secure_channel(self._target, credentials, options=NO_PROXY), attested, listener
-            )
+            self._channel = _Channel(grpc.secure_channel(self._target, credentials, options=NO_PROXY), shown, listener)
             return self._channel
 
     def _call(
@@ -145,7 +141,7 @@ class GRPCTransport:
             if self._authorizer is not None:
                 for name, value in self._authorizer.headers(
                     channel.listener,
-                    channel.attested,
+                    channel.shown,
                     method='POST',
                     url=url,
                     nonce=channel.nonce,

@@ -15,7 +15,7 @@ from urllib.parse import ParseResult
 from permguard import _tls
 from permguard._tokens import Authorizer
 from permguard._wire import configuration_from_dict, request_to_dict, response_from_dict
-from permguard.credentials import Attested
+from permguard.credential import Certificate
 from permguard.errors import Refusal
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
@@ -40,9 +40,9 @@ class _Connection:
     """One connection, what its handshake showed and told, and the nonce the replica it reaches
     gave last: a nonce is kept per connection, never carried to another."""
 
-    def __init__(self, held: http.client.HTTPConnection, attested: Optional[Attested], listener: str) -> None:
+    def __init__(self, held: http.client.HTTPConnection, shown: Optional[Certificate], listener: str) -> None:
         self.held = held
-        self.attested = attested
+        self.shown = shown
         self.listener = listener
         self.nonce: Optional[str] = None
 
@@ -98,9 +98,9 @@ class HTTPTransport:
     def _connect(self, timeout: float) -> _Connection:
         if self._scheme != 'https':
             return _Connection(http.client.HTTPConnection(self._host, self._port, timeout=timeout), None, _tls.TLS)
-        attested = self._authorizer.attested() if self._authorizer is not None else None
+        shown = self._authorizer.certificate() if self._authorizer is not None else None
         showing = _tls.Showing() if self._authorizer is not None else None
-        identity = (attested.chain_pem, attested.key_pem) if attested is not None else None
+        identity = (shown.chain_pem, shown.key_pem) if shown is not None else None
         held = http.client.HTTPSConnection(
             self._host, self._port, timeout=timeout, context=_tls.context(self._ca_file, identity, showing)
         )
@@ -112,7 +112,7 @@ class HTTPTransport:
             raise
         except (OSError, ssl.SSLError):
             held.close()
-            if showing is not None and showing.asked and attested is None:
+            if showing is not None and showing.asked and shown is None:
                 raise _tls.certificate_asked(self._netloc) from None
             raise
         if self._expected is not None:
@@ -122,7 +122,7 @@ class HTTPTransport:
             except Refusal:
                 held.close()
                 raise
-        return _Connection(held, attested, showing.listener() if showing is not None else _tls.TLS)
+        return _Connection(held, shown, showing.listener() if showing is not None else _tls.TLS)
 
     def _url(self, path: str) -> str:
         """The URL of the call to ``path``, the one its DPoP proof's ``htu`` names: the endpoint, its
@@ -191,8 +191,8 @@ class HTTPTransport:
         if self._connection is not None and self._authorizer is not None:
             # A certificate replaced or an SVID rotated is shown on a new connection, with a new
             # token: no connection shows a certificate its token does not name.
-            current = self._authorizer.attested()
-            shown = self._connection.attested
+            current = self._authorizer.certificate()
+            shown = self._connection.shown
             if current is not None and shown is not None and current.digest != shown.digest:
                 self._drop()
         # A connection kept from an earlier call, which the server may have closed since.
@@ -217,7 +217,7 @@ class HTTPTransport:
                 url = self._url(path)
                 for name, value in self._authorizer.headers(
                     connection.listener,
-                    connection.attested,
+                    connection.shown,
                     method=method,
                     url=url,
                     nonce=connection.nonce,

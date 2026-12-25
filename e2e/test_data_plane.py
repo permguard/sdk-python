@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 import pytest
 
-from permguard import Action, Client, Credentials, Entity, EvaluateRequest, Evaluation, Refusal
+from permguard import Action, Client, Credential, Entity, EvaluateRequest, Evaluation, Refusal
 
 # The development identifiers the all-in-one gives its Data Plane.
 DATA_PLANE = 'permguard://localhost/global/local/data-plane/local'
@@ -26,7 +26,7 @@ def _variable(name: str) -> str:
 
 
 def _tls(name: str) -> str:
-    return os.path.join(_variable('E2E_DIR'), '.volume', 'all-in-one', 'tls', name)
+    return os.path.join(_variable('E2E_DIR'), 'volume', 'tls', name)
 
 
 def _ask(subject: str) -> EvaluateRequest:
@@ -99,15 +99,16 @@ def test_against_a_real_data_plane(variable: str) -> None:
 
 @pytest.mark.parametrize('variable', ['E2E_HTTP', 'E2E_GRPC'])
 def test_a_certificate_gets_its_token_and_proves_its_key(variable: str) -> None:
-    """The development volume's developer, attested by its local authority: the SDK reads the
-    Authority Plane from the Platform Plane, gets a token for the Data Plane bound to the
+    """The development volume's developer, `…/tenants/application/identity/developer`, whose
+    certificate the Identity Source `local` vouches for: the SDK reads the Authority Plane from the
+    Platform Plane, exchanges the certificate for a token for the Data Plane bound to the
     certificate's key, proves the key with DPoP on the TLS listener, and is answered as the
     authenticated caller it is: its signed response is made."""
-    credentials = Credentials.from_files(cert=_tls('developer.pem'), key=_tls('developer.key'))
+    credential = Credential.from_files(cert=_tls('developer.pem'), key=_tls('developer.key'))
     with Client(
         _variable(variable),
         resource=DATA_PLANE,
-        credentials=credentials,
+        credential=credential,
         ca_file=_tls('ca.pem'),
         platform_endpoint=_variable('E2E_PLATFORM'),
     ) as client:

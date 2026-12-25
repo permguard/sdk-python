@@ -52,7 +52,9 @@ KINDS = {
     # An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
     'infrastructure-host': 'always',
 }
-PRINCIPALS = ('identity', 'service-account')
+#: The principal segment under ``authority-plane``: ``identity``, a person, or ``workload``, a tenant's
+#: automation (D35).
+PRINCIPALS = ('identity', 'workload')
 #: The tenants every Permguard has; any other is a UUID.
 TENANTS = ('administration', 'application')
 #: The Planes whose resources go below the tenant, in the resource profile ``native``.

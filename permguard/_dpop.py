@@ -3,11 +3,11 @@
 
 """DPoP proofs (RFC 9449) and key thumbprints (RFC 7638).
 
-A proof is a JWT of ``typ`` ``dpop+jwt`` signed with the key a token is bound to: the attestation's
-own key, checked to be its certificate's, or the EC P-256 key an access key's client generates and
-keeps in memory. It names the method and the URL called (``htm``, ``htu``), the access token's
-SHA-256 (``ath``) toward a Plane, none toward the token endpoint, and the replica's nonce once one
-was given.
+A proof is a JWT of ``typ`` ``dpop+jwt`` signed with the key a token is bound to, a credential's proof
+key: a certificate's own key, checked to be its certificate's, the EC P-256 key a JWT credential
+makes and keeps in memory, or the key a token given is bound to. It names the method and the URL
+called (``htm``, ``htu``), the access token's SHA-256 (``ath``) toward a Plane, none toward the
+token endpoint, and the replica's nonce once one was given.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from typing import Any, Dict, Optional, Union
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+from permguard._files import usage
 
 PROOF_TYPE = 'dpop+jwt'
 
@@ -94,6 +96,16 @@ class ProofKey:
     def generate(cls) -> ProofKey:
         """A new EC P-256 key, kept in memory only."""
         return cls(ec.generate_private_key(ec.SECP256R1()))
+
+    @classmethod
+    def from_pem(cls, key_pem: bytes) -> ProofKey:
+        """The proof key of ``key_pem``, an unencrypted PEM private key: EC P-256 or P-384, Ed25519 or
+        RSA, refused ``usage`` otherwise. Where the PEM comes from, a file, a vault or a hardware
+        module's export, is the caller's."""
+        try:
+            return cls(serialization.load_pem_private_key(key_pem, password=None))  # type: ignore[arg-type]
+        except (TypeError, ValueError) as error:
+            raise usage(f'the proof key: not an unencrypted PEM private key of a proof: {error}') from error
 
     def __repr__(self) -> str:
         return f'ProofKey(alg={self.alg!r}, jkt={self.jkt!r})'

@@ -189,6 +189,6 @@ class WorkloadApi:
         if len(svids) != 1:
             raise usage(
                 f'the Workload API at {self.socket} gives {len(svids)} SVIDs: name the one to take '
-                '(Credentials.from_spiffe(spiffe_id=...))'
+                '(Credential.from_spiffe(spiffe_id=...))'
             )
         return svids[0]

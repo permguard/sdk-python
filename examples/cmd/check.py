@@ -3,16 +3,16 @@
 
 import os
 
-from permguard import Action, Client, Credentials, Entity, EvaluateRequest, Refusal
+from permguard import Action, Client, Credential, Entity, EvaluateRequest, Refusal
 
 
 def main() -> None:
     endpoint = os.environ.get('PERMGUARD_PDP_URL', 'grpc://localhost:7443')
     # With a Data Plane's identifier, the credential the environment names gets the tokens for it:
-    # PERMGUARD_SECRET_KEY_FILE, PERMGUARD_TLS_CERT_FILE and PERMGUARD_TLS_KEY_FILE, or
-    # SPIFFE_ENDPOINT_SOCKET, with PERMGUARD_PLATFORM_ENDPOINT.
+    # PERMGUARD_CREDENTIAL_CERT and PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_SPIFFE_SOCKET, or
+    # PERMGUARD_CREDENTIAL_JWT_FILE, with PERMGUARD_PLATFORM_ENDPOINT.
     data_plane = os.environ.get('PERMGUARD_DATA_PLANE')
-    credentials = Credentials.from_env() if data_plane else None
+    credential = Credential.from_env() if data_plane else None
     request = EvaluateRequest(
         zone='acme',
         ledger='main-ledger',
@@ -23,7 +23,7 @@ def main() -> None:
     )
 
     try:
-        with Client(endpoint, resource=data_plane, credentials=credentials) as client:
+        with Client(endpoint, resource=data_plane, credential=credential) as client:
             response = client.evaluate(request)
     except Refusal as refusal:
         raise SystemExit(
