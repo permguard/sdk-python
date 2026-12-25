@@ -51,7 +51,7 @@ from permguard.credential import (
     utc,
 )
 from permguard.errors import Refusal
-from permguard.identifiers import Identifier
+from permguard.identifiers import PermguardId
 
 TOKEN_PATH = '/authority/v1/token'
 USE_DPOP_NONCE = 'use_dpop_nonce'
@@ -151,7 +151,7 @@ class TokenEndpoint:
             )
         authority = self._platform.authority()
         held = authority.identifier
-        destination = Identifier.parse(self._resource)
+        destination = PermguardId.parse(self._resource)
         if (destination.org, destination.partition) != (held.org, held.partition):
             # Planes work together only inside one partition: no credential goes toward another's.
             raise usage(

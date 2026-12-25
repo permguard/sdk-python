@@ -4,7 +4,7 @@
 #
 # Starts the Permguard this SDK pins (PERMGUARD_CONTRACT) as one all-in-one process on loopback,
 # in its development configuration whose Planes listen over TLS (config.local-tls.yml), its volume
-# `volume` in the directory, publishes a ledger `e2e/policies` of the tenant `application` that
+# `volume` in the directory, publishes a ledger `e2e/policies` of the tenant `platform` that
 # permits `User:alice` to `read` and nothing else, and waits until the Data Plane serves it. The Data
 # Plane listens on 127.0.0.1:7443, or 7443 plus E2E_PORT_OFFSET when another server holds the usual
 # ports; the Platform Plane on 11443 plus the offset.
@@ -22,9 +22,10 @@ pin="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 offset="${E2E_PORT_OFFSET:-0}"
 port() { echo $(($1 + offset)); }
 # The development identifiers config.local-tls.yml gives its Planes; its administrator is the identity
-# `administrator` of the tenant `administration`, proved by the Identity Source `local`.
-control_plane="permguard://cluster.local/global/default/control-plane/local"
-platform_plane="permguard://cluster.local/global/default/platform-plane"
+# `administrator` of the tenant `platform`, of type `administration`, proved by the Identity Source
+# `local`.
+control_plane="permguard://cluster.local/global/local-region/platform/control-plane/default"
+platform_plane="permguard://cluster.local/global/local-region/platform/platform-plane"
 
 binaries() {
   local work="$1"
@@ -92,10 +93,10 @@ publish() {
       "$work/bin/permguard" "$@"
   }
   pg() { PERMGUARD_CONTROL_PLANE="$control_plane" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" ws "$@"; }
-  pg authority identities permissions attach administrator --tenant administration --resource "$control_plane" \
+  pg authority identities permissions attach administrator --resource "$control_plane" \
     --permission "zone-manager@plane/control/*" \
-    --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
-    --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" > /dev/null
+    --permission "ledger-manager@plane/control/tenant/platform/profile/native/*" \
+    --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" > /dev/null
   # The first call after a permission is attached may meet the token it revoked: it is dropped,
   # and the next asks a new one.
   pg zones create e2e > /dev/null 2>&1 || pg zones create e2e > /dev/null
@@ -110,7 +111,7 @@ permit (
     resource
 );
 CEDAR
-  local checkout=origin/tenants/application/profile/native/zones/e2e/ledgers/policies
+  local checkout=origin/tenants/platform/profile/native/zones/e2e/ledgers/policies
   ws -w "$work/ws" remote add origin "$control_plane" --url "$control" > /dev/null
   # Its Host identity, pinned at first contact: the server this script started on loopback, whose
   # fingerprint the first contact names.

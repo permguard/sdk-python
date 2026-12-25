@@ -77,7 +77,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 
 | Field              | What it says                                                            |
 | ------------------ | ----------------------------------------------------------------------- |
-| `tenant`           | the tenant the zone belongs to; `application` when left out             |
+| `tenant`           | the tenant the zone belongs to; `platform` when left out                |
 | `zone`, `ledger`   | the ledger whose policies decide, in its zone                           |
 | `profile`          | the profile of the ledger's manifest that selects the partitions to run |
 | `subject`          | who asks: a type and an id, with optional properties                    |
@@ -208,7 +208,7 @@ from permguard import Client, Credential
 
 with Client(
     "grpcs://dp-01.billing.acme.internal:7443",
-    resource="permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    resource="permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     credential=Credential.from_env(),
 ) as client:
     response = client.evaluate(request)
@@ -316,21 +316,29 @@ class HandedJwt(Credential):
 
 `Client(..., credential=HandedJwt('http://127.0.0.1:8080/jwt'))` takes it as it takes a built-in; with no certificate to show, it reaches TLS listeners only, as a built-in JWT does.
 
-## Identifiers, references and selectors
+## Permguard IDs, references and selectors
 
-`permguard.Identifier`, `Prefix`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, the resources of a Control or Data Plane in the resource profile `native`:
+`permguard.PermguardId`, `PermguardIdPrefix`, `Name`, `Scope`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, the resources of a Control or Data Plane in the resource profile `native`.
+A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant `platform` or an Account ID of 16 digits, a singleton Plane never named, every instance always named, and a name a UUID v7 or a chosen name.
 
 ```python
-from permguard import Reference, Selector, Resource
+from permguard import PermguardId, Reference, Resource, Scope, Selector
+
+scope = Scope("acme.com", "global", "eu-west-1")
+data_plane = PermguardId.instance(scope, "platform", "data-plane", "billing-dp-01")
+billing = PermguardId.pool_object(scope, "platform", "default", "workload", "billing")
+billing.to_spiffe()  # 'spiffe://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing'
 
 ledger = Reference.parse(
-    "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release"
+    "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release"
 )
-zone = Selector.parse("plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*")
-zone.covers(Resource("data", "application", "0198f2aa-0000-7000-8000-000000000010"))  # True
+zone = Selector.parse("plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*")
+zone.covers(Resource("data", "platform", "0198f2aa-0000-7000-8000-000000000010"))  # True
 ```
 
 Any other spelling, another profile, none where a zone follows, or `profile/*`, raises `Refusal` with class `validation` and code `invalid_argument`, or `invalid_selector` for a selector: never normalised, never read as `native`.
+A Permguard ID, a prefix, a reference, a name or a SPIFFE ID refused names its `reason`, the stable token of Permguard's vectors, such as `no_tenant` for the form before Permguard IDs.
+Every kind and object kind of the grammar is read, Enterprise's included; which a Plane serves is the Plane's.
 The tests read Permguard's shared vectors, [contracts/vectors](contracts/vectors).
 
 ## Compatibility

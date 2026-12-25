@@ -29,12 +29,12 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from permguard._dpop import b64url, thumbprint
 
 ISSUER = 'https://issuer.localhost'
-AUTHORITY = 'permguard://cluster.local/global/default/authority-plane'
-PLATFORM = 'permguard://cluster.local/global/default/platform-plane'
-DATA_PLANE = 'permguard://cluster.local/global/default/data-plane/dp-01'
-ORDERS = 'permguard://cluster.local/global/default/application/orders'
-#: The Permguard ID a JWT of the test issuer maps to: a workload of the tenant `application` (D35).
-BILLING = 'permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing'
+AUTHORITY = 'permguard://cluster.local/global/local-region/platform/authority-plane'
+PLATFORM = 'permguard://cluster.local/global/local-region/platform/platform-plane'
+DATA_PLANE = 'permguard://cluster.local/global/local-region/platform/data-plane/dp-01'
+ORDERS = 'permguard://cluster.local/global/local-region/platform/identity-pool/default/application/orders'
+#: The Permguard ID a JWT of the test issuer maps to: a workload of the tenant `platform`'s pool `default`.
+BILLING = 'permguard://cluster.local/global/local-region/platform/identity-pool/default/workload/billing'
 JWT_BEARER = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 
 

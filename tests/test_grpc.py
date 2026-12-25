@@ -100,7 +100,7 @@ def test_grpc_refusal_is_structured(grpc_endpoint: Tuple[str, grpc.Server]) -> N
 
 
 def test_the_tenant_beside_the_zone_is_sent_on_both_transports() -> None:
-    tenant = '0198f2aa-0000-7000-8000-000000000077'
+    tenant = '1048293746102938'
     named = EvaluateRequest(zone='acme', ledger='documents', tenant=tenant)
     assert request_to_dict(named)['tenant'] == tenant
     assert request_to_proto(named).tenant == tenant

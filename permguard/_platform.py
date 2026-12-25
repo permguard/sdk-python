@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 
 from permguard import _https
 from permguard.errors import Refusal
-from permguard.identifiers import Identifier
+from permguard.identifiers import PermguardId
 
 DOCUMENT_PATH = '/.well-known/permguard-platform'
 DOCUMENT_VERSION = 1
@@ -43,7 +43,7 @@ class AuthorityPlane:
     """The Authority Plane the Platform Plane names: its identifier, of the document's org and
     partition, where tokens are asked, and the ``iss`` its tokens carry."""
 
-    identifier: Identifier
+    identifier: PermguardId
     url: str
     issuer: str
 
@@ -69,10 +69,10 @@ def read_document(endpoint: str, payload: Any) -> AuthorityPlane:
     if not isinstance(text, str):
         raise _malformed(endpoint, "names no Authority Plane's identifier")
     try:
-        named = Identifier.parse(text)
+        named = PermguardId.parse(text)
     except Refusal as refusal:
         raise _malformed(endpoint, f'names no identifier: {refusal.message}') from refusal
-    if named.kind != 'authority-plane' or named.tenant is not None or named.name is not None:
+    if named.kind != 'authority-plane':
         raise _malformed(endpoint, f'names {named}, not an Authority Plane')
     if (named.org, named.partition) != (org, partition):
         raise _malformed(endpoint, f'names {named}, not the Authority Plane of {org}/{partition}')

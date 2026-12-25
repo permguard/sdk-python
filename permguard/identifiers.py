@@ -1,21 +1,27 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Workload identifiers, their prefixes, references, resources and selectors, in their one
-canonical form.
+"""Permguard IDs, their prefixes, the references below a Plane, and the resources and selectors a
+Plane authorizes, each in its one canonical form (``req2-permguard-ids.md``).
 
-Every Permguard workload is named by an identifier, ``permguard://{org}/{partition}/{region}/{kind}``
-and a name where its kind takes one. Below a Control or Data Plane, every resource sits in the
-resource profile ``native``: a reference names
+A Permguard ID names a Plane, a Host, an identity pool or an object of a pool, every position fixed::
+
+    permguard://{org}/{partition}/{region}/{tenant}/{kind}                     a singleton
+    permguard://{org}/{partition}/{region}/{tenant}/{kind}/{name}              an instance
+    permguard://{org}/{partition}/{region}/{tenant}/identity-pool/{pool}/{object-kind}/{id}
+
+The tenant is ``platform`` or an Account ID of 16 digits; a kind is a singleton, never named, or an
+instance, always named; a name, a pool and an object's id are a UUID v7 or a chosen name. Below a
+Control or Data Plane, every resource sits in the resource profile ``native``: a reference names
 ``…/tenants/{tenant}/profile/native/zones/{zone}[/ledgers/{ledger}[@{ref}]]`` and a selector
 ``plane/{plane}/tenant/{tenant}/profile/native/zone/{zone}/*``. A text is read only in its canonical
-form and written back unchanged: any other spelling, another profile, none where a zone follows,
-or ``profile/*``, is refused, never normalised or read as ``native``.
+form and written back unchanged: any other spelling is refused, never normalised.
 
 A refusal is a :class:`permguard.Refusal` of class ``validation``: ``invalid_argument`` for an
-identifier, a prefix, a reference or a resource, ``invalid_selector`` for a selector. The grammar is
-the one of Permguard's shared vectors, ``contracts/vectors/identifiers.json`` and ``selectors.json``,
-which this SDK's tests read.
+identifier, a prefix, a reference, a name, a SPIFFE ID or a resource, with the stable ``reason`` of
+Permguard's crate ``permguard-id`` for the first five, and ``invalid_selector`` for a selector. The
+grammar is the one of Permguard's shared vectors, ``contracts/vectors/identifiers.json`` and
+``selectors.json``, which this SDK's tests read.
 """
 
 from __future__ import annotations
@@ -27,61 +33,183 @@ from typing import Callable, List, Optional, Pattern, Tuple
 from permguard.errors import Refusal
 
 SCHEME = 'permguard://'
+#: The scheme of the SPIFFE ID a Permguard ID maps to: its path under the trust domain ``{org}``.
+SPIFFE_SCHEME = 'spiffe://'
 #: The longest identifier, prefix or reference, in bytes, as a SPIFFE ID.
 MAX_BYTES = 2048
+#: The installation's own tenant; any other is an Account ID.
+PLATFORM = 'platform'
+#: The segment that opens what a Plane holds of a tenant, in a reference: never a name.
+TENANTS = 'tenants'
 
-_UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-_SEGMENT = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
-_LABEL = re.compile(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?')
-_CATALOG_NAME = re.compile(r'[a-z][a-z0-9_-]{1,61}[a-z0-9]')
-_REF_SEGMENT = re.compile(r'[a-z]([a-z0-9_-]{0,61}[a-z0-9])?')
-_COMPONENT = re.compile(r'[A-Za-z0-9._:-]{1,128}')
-
-#: Each kind and how it is named: ``always`` with a name, ``never``, or ``successor``, a name only
-#: for an Audit or Inventory Plane that succeeds the one before it.
+#: Each kind, the fifth segment, and whether its identifier takes a name: a singleton, one per
+#: partition, ``never``; an instance ``always``. There is no third rule.
 KINDS = {
     'platform-plane': 'never',
     'authority-plane': 'never',
-    'audit-plane': 'successor',
-    'inventory-plane': 'successor',
+    'audit-plane': 'always',
+    'inventory-plane': 'always',
     'control-plane': 'always',
     'data-plane': 'always',
     'host': 'always',
-    'application': 'always',
+    'identity-pool': 'always',
     'tenant-plane': 'never',
     # An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
     'infrastructure-host': 'always',
 }
-#: The principal segment under ``authority-plane``: ``identity``, a person, or ``workload``, a tenant's
-#: automation (D35).
-PRINCIPALS = ('identity', 'workload')
-#: The tenants every Permguard has; any other is a UUID.
-TENANTS = ('administration', 'application')
+#: The kinds an Account ID may have too: every other kind is only ever the tenant ``platform``'s.
+TENANT_KINDS = ('control-plane', 'data-plane', 'identity-pool')
+#: The kinds named by a Host's host_id, a UUID v7.
+HOST_KINDS = ('host', 'infrastructure-host')
+#: What an identity pool holds, the seventh segment: every object kind of the grammar, Community's
+#: four first, then Enterprise's. Every one is parsed; which a product serves is the product's.
+OBJECT_KINDS = (
+    'identity',
+    'workload',
+    'application',
+    'identity-source',
+    'group',
+    'role',
+    'permission',
+    'service-catalog',
+    'ai-gateway',
+    'model',
+    'mcp-gateway',
+    'mcp-server',
+    'tool',
+)
+#: The object kinds Community serves.
+COMMUNITY_OBJECT_KINDS = OBJECT_KINDS[:4]
 #: The Planes whose resources go below the tenant, in the resource profile ``native``.
 ZONE_PLANES = ('control', 'data')
-ZONE_PLANES_KINDS = ('control-plane', 'data-plane')
 PROFILE = 'native'
+
+#: Why a text is refused, by the stable token Permguard's vectors write beside each refusal.
+REASONS = {
+    'too_long': 'it is longer than 2048 bytes',
+    'scheme': 'it starts with `permguard://`, in lower case',
+    'spiffe_scheme': 'it starts with `spiffe://`, in lower case',
+    'encoded': 'percent-encoding is refused, never decoded',
+    'wildcard': '`*` is refused everywhere: nothing holds a wildcard',
+    'query_or_fragment': 'a query or a fragment is refused',
+    'org': 'the org is a DNS name in lower-case ASCII, with no port, no user and no trailing dot',
+    'empty_segment': 'an empty segment is refused',
+    'trailing_slash': 'it never ends with `/`: a prefix does',
+    'missing_slash': 'a prefix ends with `/`: without it an entry is one identifier',
+    'segment': 'a region is `[a-z0-9-]`, 1 to 63 characters, not starting with `-`',
+    'partition': 'the partition is `global` or a UUID in lower case with hyphens',
+    'tenant': 'a tenant is `platform` or an Account ID, exactly 16 decimal digits, the first not `0`',
+    'no_tenant': 'the fourth segment is the tenant, `platform` or an Account ID, and the kind the fifth',
+    'kind': 'the fifth segment is a kind: ' + ', '.join(KINDS),
+    'platform_kind': 'only a Control Plane, a Data Plane and an identity pool are of an Account ID',
+    'pool_required': 'an identity pool always has its pool, `default` in Community',
+    'object_kind': 'an object kind is ' + ', '.join(OBJECT_KINDS),
+    'object_id_required': 'an object kind is always followed by its id',
+    'object_outside_pool': 'an object kind follows only `identity-pool/{pool}`',
+    'host_name': "a Host's name is its host_id, a UUID v7 in lower case",
+    'name_required': 'a Control, Data, Audit or Inventory Plane and a Host, federated or not, always have a name',
+    'name_refused': 'the Platform, Authority and Tenant Plane are one per partition and take no name',
+    'name': (
+        'a name, a pool or an id is a UUID v7, or a chosen name: `[a-z0-9]`, then `[a-z0-9-]`, '
+        '1 to 63 characters, ending with a letter or a digit'
+    ),
+    'name_uuid': 'a name shaped as a UUID is a UUID v7 in lower case: version 7, the RFC variant',
+    'tenants_name': '`tenants` is never a name: it opens what a Plane holds of a tenant',
+    'covers_nothing': 'no identifier lies below it',
+    'not_a_plane': 'a reference starts with the identifier of an Authority, Audit, Inventory, Control or Data Plane',
+    'profile_required': 'a zone follows the resource profile, `profile/native`',
+    'profile_other': 'the resource profile is `native`, and nothing else',
+    'profile_not_here': 'only a Control or Data Plane takes a resource profile',
+    'catalog_name': 'a zone or a ledger is a catalog name or an id, a UUID in lower case with hyphens',
+    'ref_name': (
+        'a ref is `/`-separated segments of `a-z 0-9 - _`, each starting with a letter and ending with a '
+        'letter or a digit'
+    ),
+    'shape': 'its segments are not one of the forms it takes',
+}
+
+_LOWER_DIGITS = frozenset('abcdefghijklmnopqrstuvwxyz0123456789')
+_SEGMENT_CHARACTERS = _LOWER_DIGITS | {'-'}
+_DIGITS = frozenset('0123456789')
+_UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+_UUID_V7 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+_GUID_SHAPE = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
+_CATALOG_NAME = re.compile(r'[a-z][a-z0-9_-]{1,61}[a-z0-9]')
+_REF_SEGMENT = re.compile(r'[a-z]([a-z0-9_-]{0,61}[a-z0-9])?')
+_COMPONENT = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+_LONGEST_SEGMENT = 63
+_ACCOUNT_DIGITS = 16
 
 _INVALID_ARGUMENT = 'invalid_argument'
 _INVALID_SELECTOR = 'invalid_selector'
 
 
-class _Malformed(Exception):
-    pass
+class _Refused(Exception):
+    """Why a text is not the form it was read as: a token of :data:`REASONS`, or none for a resource
+    or a selector."""
+
+    def __init__(self, reason: Optional[str] = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
-def _check(condition: object) -> None:
+def _check(condition: object, reason: Optional[str] = None) -> None:
     if not condition:
-        raise _Malformed
+        raise _Refused(reason)
 
 
 def _matches(pattern: Pattern[str], text: str) -> bool:
     return pattern.fullmatch(text) is not None
 
 
+def _refused(what: str, text: object, reason: Optional[str], code: str = _INVALID_ARGUMENT) -> Refusal:
+    if reason == 'too_long' and isinstance(text, str):
+        # Never quoted back whole: the bound is what keeps a log line short.
+        message = f'{what} of {len(text.encode("utf-8"))} bytes is refused: {REASONS[reason]}'
+    elif reason is not None:
+        message = f'{text!r} is not {what}: {REASONS[reason]}'
+    else:
+        message = f'{text!r} is not {what} in its canonical form'
+    return Refusal('validation', code, message, reason=reason)
+
+
+def _reading(what: str, text: object, read: Callable[[], object]) -> object:
+    """Runs ``read``, its refusal the ``invalid_argument`` of ``what`` with its reason."""
+    try:
+        return read()
+    except _Refused as refused:
+        raise _refused(what, text, refused.reason) from None
+
+
+def _canonical(value: object, parse: Callable[[str], object], what: str, code: str = _INVALID_ARGUMENT) -> None:
+    """Refuses a value built by hand unless it is what its own canonical text reads as."""
+    try:
+        text = str(value)
+    except (TypeError, AttributeError, Refusal):
+        raise _refused(what, value, None, code) from None
+    try:
+        read = parse(text)
+    except Refusal as refusal:
+        raise _refused(what, value, refusal.reason, code) from None
+    if read != value:
+        raise _refused(what, value, None, code)
+
+
+# The parts, each in its one spelling.
+
+
+def _is_segment(text: str) -> bool:
+    return 1 <= len(text) <= _LONGEST_SEGMENT and set(text) <= _SEGMENT_CHARACTERS and not text.startswith('-')
+
+
 def _is_org(text: str) -> bool:
     labels = text.split('.')
-    return len(text) <= 253 and all(_matches(_LABEL, label) for label in labels) and not labels[-1].isdigit()
+    return (
+        len(text) <= 253
+        and all(_is_segment(label) and not label.endswith('-') for label in labels)
+        # A name whose last label is all digits is an IPv4 address, never a DNS name.
+        and not set(labels[-1]) <= _DIGITS
+    )
 
 
 def _is_partition(text: str) -> bool:
@@ -89,78 +217,167 @@ def _is_partition(text: str) -> bool:
 
 
 def _is_tenant(text: str) -> bool:
-    return text in TENANTS or _matches(_UUID, text)
+    return text == PLATFORM or (len(text) == _ACCOUNT_DIGITS and set(text) <= _DIGITS and not text.startswith('0'))
 
 
-def _is_name(text: str) -> bool:
-    return text != 'tenants' and _matches(_SEGMENT, text)
+def _uuid_shaped(text: str) -> bool:
+    data = text.encode('utf-8')
+    return len(data) == 36 and all(data[at : at + 1] == b'-' for at in (8, 13, 18, 23))
 
 
-def _front(text: str) -> Tuple[str, Optional[str]]:
-    """The org and the path after it: what every form begins with."""
-    _check(isinstance(text, str) and len(text.encode('utf-8')) <= MAX_BYTES and text.startswith(SCHEME))
-    rest = text[len(SCHEME) :]
-    _check(not any(character in rest for character in '%*?#'))
+def _name(text: str) -> str:
+    """``text`` if it is a name: a UUID v7 in its one spelling, or a chosen name."""
+    _check(len(text.encode('utf-8')) <= MAX_BYTES, 'too_long')
+    _check(text != TENANTS, 'tenants_name')
+    if _uuid_shaped(text):
+        _check(_matches(_UUID_V7, text), 'name_uuid')
+        return text
+    _check(_is_segment(text) and not text.endswith('-'), 'name')
+    return text
+
+
+def _tenant(text: str) -> str:
+    """The fourth segment: a tenant. A kind there, or the kind ``application`` of before, is the form
+    before Permguard IDs."""
+    _check(_is_tenant(text), 'no_tenant' if text in KINDS or text == 'application' else 'tenant')
+    return text
+
+
+def _kind(text: str, tenant: str) -> str:
+    _check(text in KINDS, 'kind')
+    _check(text in TENANT_KINDS or tenant == PLATFORM, 'platform_kind')
+    return text
+
+
+def _split(text: object, scheme: str, wrong_scheme: str) -> Tuple[str, Optional[str]]:
+    """The org and the path after it, once the checks every form shares have passed."""
+    if not isinstance(text, str):
+        raise _Refused('shape')
+    _check(len(text.encode('utf-8')) <= MAX_BYTES, 'too_long')
+    _check(text.startswith(scheme), wrong_scheme)
+    rest = text[len(scheme) :]
+    _check('%' not in rest, 'encoded')
+    _check('*' not in rest, 'wildcard')
+    _check('?' not in rest and '#' not in rest, 'query_or_fragment')
     org, slash, path = rest.partition('/')
-    _check(_is_org(org))
+    _check(_is_org(org), 'org')
     return org, (path if slash else None)
 
 
-def _identifier_of(org: str, segments: List[str]) -> Identifier:
-    _check(len(segments) >= 3 and '' not in segments)
-    partition, region, kind, tail = segments[0], segments[1], segments[2], segments[3:]
-    _check(_is_partition(partition) and _matches(_SEGMENT, region) and kind in KINDS)
-    naming = KINDS[kind]
-    tenant = principal = name = None
-    if kind == 'authority-plane' and len(tail) == 4:
-        _check(tail[0] == 'tenants' and _is_tenant(tail[1]) and tail[2] in PRINCIPALS and _is_name(tail[3]))
-        tenant, principal, name = tail[1], tail[2], tail[3]
-    elif kind == 'application' and len(tail) == 3:
-        _check(tail[0] == 'tenants' and _is_tenant(tail[1]) and tail[1] != 'administration' and _is_name(tail[2]))
-        tenant, name = tail[1], tail[2]
+def _segments(path: str) -> List[str]:
+    segments = path.split('/')
+    _check('' not in segments, 'empty_segment')
+    return segments
+
+
+def _identifier_of(org: str, segments: List[str]) -> PermguardId:
+    """The identifier ``segments`` spell after the org, or why they spell none."""
+    _check(len(segments) >= 3, 'shape')
+    partition, region, tenant, rest = segments[0], segments[1], segments[2], segments[3:]
+    _check(_is_partition(partition), 'partition')
+    _check(_is_segment(region), 'segment')
+    _tenant(tenant)
+    _check(rest, 'shape')
+    kind, tail = _kind(rest[0], tenant), rest[1:]
+    name = object_kind = object_id = None
+    if kind == 'identity-pool':
+        _check(tail, 'pool_required')
+        if len(tail) == 2:
+            raise _Refused('object_id_required' if tail[1] in OBJECT_KINDS else 'object_kind')
+        _check(len(tail) in (1, 3), 'shape')
+        name = _name(tail[0])
+        if len(tail) == 3:
+            _check(tail[1] in OBJECT_KINDS, 'object_kind')
+            object_kind, object_id = tail[1], _name(tail[2])
     elif not tail:
-        _check(naming != 'always')
+        _check(KINDS[kind] == 'never', 'name_required')
+    elif KINDS[kind] == 'never':
+        raise _Refused('name_refused')
+    elif len(tail) == 1:
+        if kind in HOST_KINDS:
+            # A Host's name is its host_id: refused as that, whatever else is wrong with it.
+            _check(_uuid_shaped(tail[0]) and _matches(_UUID_V7, tail[0]), 'host_name')
+        name = _name(tail[0])
     else:
-        _check(len(tail) == 1 and naming != 'never' and _is_name(tail[0]))
-        if kind in ('host', 'infrastructure-host'):
-            _check(_matches(_UUID, tail[0]))
-        name = tail[0]
-    return Identifier._read(
-        org=org, partition=partition, region=region, kind=kind, tenant=tenant, principal=principal, name=name
+        raise _Refused('object_outside_pool' if tail[1] in OBJECT_KINDS else 'shape')
+    return PermguardId._read(
+        org=org,
+        partition=partition,
+        region=region,
+        tenant=tenant,
+        kind=kind,
+        name=name,
+        object_kind=object_kind,
+        object_id=object_id,
     )
 
 
-def _refused(code: str, what: str, text: object) -> Refusal:
-    return Refusal('validation', code, f'{text!r} is not {what} in its canonical form')
+class Name(str):
+    """A ``{name}``, ``{pool}`` or ``{id}``: a UUID v7 in its one spelling, lower-case hexadecimal,
+    or a chosen name, ``[a-z0-9]``, then ``[a-z0-9-]``, 1 to 63 characters, ending with a letter or
+    a digit, never shaped as a UUID. ``tenants`` is never a name. A text, checked when it is made."""
 
+    __slots__ = ()
 
-def _canonical(value: object, parse: Callable[[str], object], code: str, what: str) -> None:
-    """Refuses a value built by hand unless it is what its own canonical text reads as."""
-    try:
-        text = str(value)
-    except (TypeError, AttributeError, Refusal):
-        raise _refused(code, what, value) from None
-    if parse(text) != value:
-        raise _refused(code, what, value)
+    def __new__(cls, text: str) -> Name:
+        def read() -> str:
+            _check(isinstance(text, str), 'name')
+            return _name(text)
+
+        _reading('a name', text, read)
+        return super().__new__(cls, text)
+
+    @classmethod
+    def parse(cls, text: str) -> Name:
+        """Reads ``text``, refused ``invalid_argument`` unless it is a name."""
+        return cls(text)
+
+    @property
+    def is_uuid(self) -> bool:
+        """Whether the name is a UUID v7, rather than a chosen name."""
+        return _uuid_shaped(self)
 
 
 @dataclass(frozen=True)
-class Identifier:
-    """A workload's identifier: ``permguard://{org}/{partition}/{region}/{kind}[/{name}]``, or a
-    principal's, ``…/authority-plane/tenants/{tenant}/{principal}/{name}``, or a tenant's
-    application's, ``…/application/tenants/{tenant}/{name}``."""
+class Scope:
+    """``{org}/{partition}/{region}``: where a resource was created, the first three segments of
+    its Permguard ID."""
 
     org: str
     partition: str
     region: str
+
+    def __post_init__(self) -> None:
+        def read() -> None:
+            _check(isinstance(self.org, str) and _is_org(self.org), 'org')
+            _check(isinstance(self.partition, str) and _is_partition(self.partition), 'partition')
+            _check(isinstance(self.region, str) and _is_segment(self.region), 'segment')
+
+        _reading('a scope', f'{self.org}/{self.partition}/{self.region}', read)
+
+
+@dataclass(frozen=True)
+class PermguardId:
+    """A Plane, a Host, an identity pool, or an object of a pool:
+    ``permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]``.
+
+    ``name`` is the sixth segment, an instance's name or the pool of an ``identity-pool``; a
+    singleton has none. ``object_kind`` and ``object_id`` are only below ``identity-pool/{pool}``.
+    Read with :meth:`parse` or made with :meth:`singleton`, :meth:`instance`,
+    :meth:`identity_pool` or :meth:`pool_object`, which refuse what the parser refuses."""
+
+    org: str
+    partition: str
+    region: str
+    tenant: str
     kind: str
-    tenant: Optional[str] = None
-    principal: Optional[str] = None
     name: Optional[str] = None
+    object_kind: Optional[str] = None
+    object_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         # Only the canonical form exists: a value built by hand is checked as a text is.
-        _canonical(self, Identifier.parse, _INVALID_ARGUMENT, 'an identifier')
+        _canonical(self, PermguardId.parse, 'an identifier')
 
     @classmethod
     def _read(
@@ -169,102 +386,220 @@ class Identifier:
         org: str,
         partition: str,
         region: str,
+        tenant: str,
         kind: str,
-        tenant: Optional[str],
-        principal: Optional[str],
         name: Optional[str],
-    ) -> Identifier:
+        object_kind: Optional[str],
+        object_id: Optional[str],
+    ) -> PermguardId:
         held = object.__new__(cls)
         for key, value in (
             ('org', org),
             ('partition', partition),
             ('region', region),
-            ('kind', kind),
             ('tenant', tenant),
-            ('principal', principal),
+            ('kind', kind),
             ('name', name),
+            ('object_kind', object_kind),
+            ('object_id', object_id),
         ):
             object.__setattr__(held, key, value)
         return held
 
     @classmethod
-    def parse(cls, text: str) -> Identifier:
-        """Reads ``text``, refused ``invalid_argument`` unless it is an identifier's canonical form."""
-        try:
-            org, path = _front(text)
-            _check(path is not None and not path.endswith('/'))
-            return _identifier_of(org, (path or '').split('/'))
-        except _Malformed:
-            raise _refused(_INVALID_ARGUMENT, 'an identifier', text) from None
+    def parse(cls, text: str) -> PermguardId:
+        """Reads ``text``, refused ``invalid_argument`` unless it is a Permguard ID's canonical form."""
+
+        def read() -> PermguardId:
+            org, path = _split(text, SCHEME, 'scheme')
+            _check(path is not None, 'shape')
+            _check(not (path or '').endswith('/'), 'trailing_slash')
+            return _identifier_of(org, _segments(path or ''))
+
+        return _reading('an identifier', text, read)  # type: ignore[return-value]
+
+    @classmethod
+    def from_spiffe(cls, text: str) -> PermguardId:
+        """Reads the SPIFFE ID of a Permguard ID, ``spiffe://{org}/{partition}/{region}/{tenant}/…``;
+        any other SPIFFE ID is refused: it maps to a Permguard ID only through an Identity Source's
+        rules."""
+
+        def read() -> PermguardId:
+            _check(isinstance(text, str), 'shape')
+            _check(len(text.encode('utf-8')) <= MAX_BYTES, 'too_long')
+            _check(text.startswith(SPIFFE_SCHEME), 'spiffe_scheme')
+            try:
+                return cls.parse(SCHEME + text[len(SPIFFE_SCHEME) :])
+            except Refusal as refusal:
+                raise _Refused(refusal.reason) from None
+
+        return _reading('the SPIFFE ID of a Permguard ID', text, read)  # type: ignore[return-value]
+
+    @classmethod
+    def _of_parts(cls, scope: Scope, tenant: str, kind: str, *after: str) -> PermguardId:
+        """The identifier these parts write, each part checked first, then refused as the parser
+        refuses its text."""
+        if not isinstance(scope, Scope):
+            raise _refused('an identifier', scope, 'shape')
+        parts = [str(part) for part in after]
+        text = SCHEME + '/'.join([scope.org, scope.partition, scope.region, str(tenant), str(kind), *parts])
+
+        def check() -> None:
+            _check(isinstance(tenant, str) and _is_tenant(tenant), 'tenant')
+            _check(kind in KINDS, 'kind')
+            if kind == 'identity-pool' and len(parts) == 3:
+                _check(parts[1] in OBJECT_KINDS, 'object_kind')
+            for part in parts:
+                _name(part)
+
+        _reading('an identifier', text, check)
+        return cls.parse(text)
+
+    @classmethod
+    def singleton(cls, scope: Scope, kind: str) -> PermguardId:
+        """The Platform, Authority or Tenant Plane of ``scope``, the tenant ``platform``'s; refused
+        for a kind that is an instance."""
+        return cls._of_parts(scope, PLATFORM, kind)
+
+    @classmethod
+    def instance(cls, scope: Scope, tenant: str, kind: str, name: str) -> PermguardId:
+        """A Control, Data, Audit or Inventory Plane, a Host or an identity pool of ``tenant``, named
+        ``name``; refused for a singleton, for a kind only ``platform`` has under an Account ID, and
+        for a Host's name that is not a UUID v7."""
+        return cls._of_parts(scope, tenant, kind, name)
+
+    @classmethod
+    def identity_pool(cls, scope: Scope, tenant: str, pool: str) -> PermguardId:
+        """The identity pool ``pool`` of ``tenant``."""
+        return cls._of_parts(scope, tenant, 'identity-pool', pool)
+
+    @classmethod
+    def pool_object(cls, scope: Scope, tenant: str, pool: str, object_kind: str, object_id: str) -> PermguardId:
+        """The object ``object_id`` of kind ``object_kind`` in the pool ``pool`` of ``tenant``."""
+        return cls._of_parts(scope, tenant, 'identity-pool', pool, object_kind, object_id)
+
+    @property
+    def scope(self) -> Scope:
+        """``{org}/{partition}/{region}``: where the resource was created."""
+        return Scope(self.org, self.partition, self.region)
+
+    @property
+    def pool(self) -> Optional[str]:
+        """The pool, only under ``identity-pool``."""
+        return self.name if self.kind == 'identity-pool' else None
+
+    @property
+    def parent(self) -> Optional[PermguardId]:
+        """The identifier this one lies below: a pool object's pool. A Plane, a Host and a pool lie
+        below no other identifier."""
+        if self.object_kind is None:
+            return None
+        return PermguardId._read(
+            org=self.org,
+            partition=self.partition,
+            region=self.region,
+            tenant=self.tenant,
+            kind=self.kind,
+            name=self.name,
+            object_kind=None,
+            object_id=None,
+        )
+
+    def to_spiffe(self) -> str:
+        """The SPIFFE ID of this Permguard ID: its path under the trust domain ``{org}``."""
+        return SPIFFE_SCHEME + str(self)[len(SCHEME) :]
 
     def _path(self) -> List[str]:
-        path = [self.region, self.kind]
-        if self.tenant is not None:
-            path += ['tenants', self.tenant]
-        path += [part for part in (self.principal, self.name) if part is not None]
-        return path
-
-    def _text(self) -> str:
-        return SCHEME + '/'.join([self.org, self.partition, *self._path()])
+        """The segments after the partition."""
+        path = [self.region, self.tenant, self.kind]
+        return path + [part for part in (self.name, self.object_kind, self.object_id) if part is not None]
 
     def __str__(self) -> str:
-        return self._text()
+        return SCHEME + '/'.join([self.org, self.partition, *self._path()])
+
+
+def _covers_some(below: List[str]) -> None:
+    """Whether the segments after a prefix's partition can be followed by more of some identifier."""
+    if not below:
+        return
+    _check(_is_segment(below[0]), 'segment')
+    if len(below) == 1:
+        return
+    tenant = _tenant(below[1])
+    if len(below) == 2:
+        return
+    kind, tail = _kind(below[2], tenant), below[3:]
+    if not tail:
+        _check(KINDS[kind] == 'always', 'covers_nothing')
+        return
+    _check(kind == 'identity-pool' and len(tail) <= 2, 'covers_nothing')
+    _name(tail[0])
+    if len(tail) == 2:
+        _check(tail[1] in OBJECT_KINDS, 'object_kind')
 
 
 @dataclass(frozen=True)
-class Prefix:
-    """A prefix of identifiers: whole segments, ending with ``/``, at least down to the partition."""
+class PermguardIdPrefix:
+    """Whole segments ending with ``/``, covering every Permguard ID strictly below them, never part
+    of a name: ``…/platform/data-plane/`` covers every Data Plane of ``platform``. A prefix reaches
+    at least the partition, and covers at least one identifier."""
 
     org: str
     partition: str
+    #: The segments after the partition: the region, the tenant, the kind, the pool, the object kind.
     segments: Tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        _canonical(self, Prefix.parse, _INVALID_ARGUMENT, 'a prefix')
+        _canonical(self, PermguardIdPrefix.parse, 'a prefix')
 
     @classmethod
-    def parse(cls, text: str) -> Prefix:
+    def parse(cls, text: str) -> PermguardIdPrefix:
         """Reads ``text``, refused ``invalid_argument`` unless it is a prefix's canonical form."""
-        try:
-            return cls._parse(text)
-        except _Malformed:
-            raise _refused(_INVALID_ARGUMENT, 'a prefix', text) from None
 
-    @classmethod
-    def _parse(cls, text: str) -> Prefix:
-        org, path = _front(text)
-        _check(path is not None and path.endswith('/') and path != '/')
-        segments = (path or '')[:-1].split('/')
-        _check('' not in segments and _is_partition(segments[0]))
-        _check(all(_matches(_SEGMENT, segment) for segment in segments[1:]))
-        if len(segments) >= 3:
-            kind, tail = segments[2], segments[3:]
-            # Some identifier of the kind lies below the prefix.
-            _check(kind in KINDS and kind not in ('platform-plane', 'tenant-plane'))
-            if tail:
-                _check(kind in ('application', 'authority-plane') and tail[0] == 'tenants')
-                if len(tail) >= 2:
-                    _check(_is_tenant(tail[1]))
-                    if kind == 'application':
-                        _check(len(tail) == 2 and tail[1] != 'administration')
-                    else:
-                        _check(len(tail) == 2 or (len(tail) == 3 and tail[2] in PRINCIPALS))
-        held = object.__new__(cls)
-        object.__setattr__(held, 'org', org)
-        object.__setattr__(held, 'partition', segments[0])
-        object.__setattr__(held, 'segments', tuple(segments[1:]))
-        return held
+        def read() -> PermguardIdPrefix:
+            org, path = _split(text, SCHEME, 'scheme')
+            _check(text.endswith('/'), 'missing_slash')
+            path = (path or '')[:-1] if (path or '').endswith('/') else ''
+            _check(path, 'shape')
+            segments = _segments(path)
+            _check(_is_partition(segments[0]), 'partition')
+            _covers_some(segments[1:])
+            held = object.__new__(cls)
+            object.__setattr__(held, 'org', org)
+            object.__setattr__(held, 'partition', segments[0])
+            object.__setattr__(held, 'segments', tuple(segments[1:]))
+            return held
 
-    def covers(self, identifier: Identifier) -> bool:
+        return _reading('a prefix', text, read)  # type: ignore[return-value]
+
+    def _segment(self, at: int) -> Optional[str]:
+        return self.segments[at] if len(self.segments) > at else None
+
+    @property
+    def region(self) -> Optional[str]:
+        return self._segment(0)
+
+    @property
+    def tenant(self) -> Optional[str]:
+        """The tenant, when the prefix reaches it: ``None`` for a prefix above it, which covers every
+        tenant."""
+        return self._segment(1)
+
+    @property
+    def kind(self) -> Optional[str]:
+        return self._segment(2)
+
+    @property
+    def pool(self) -> Optional[str]:
+        return self._segment(3)
+
+    @property
+    def object_kind(self) -> Optional[str]:
+        return self._segment(4)
+
+    def covers(self, identifier: PermguardId) -> bool:
         """Whether ``identifier`` lies below this prefix, segment by segment, never part of a name."""
-        path = identifier._path()
-        held = list(self.segments)
-        return (
-            self.org == identifier.org
-            and self.partition == identifier.partition
-            and len(path) > len(held)
-            and path[: len(held)] == held
-        )
+        return str(identifier).startswith(str(self))
 
     def __str__(self) -> str:
         return SCHEME + '/'.join([self.org, self.partition, *self.segments]) + '/'
@@ -272,8 +607,31 @@ class Prefix:
 
 def _catalog(text: str) -> str:
     # A zone or a ledger by id, a UUID in lower case, or by a name the catalog accepts.
-    _check(_matches(_UUID, text) or _matches(_CATALOG_NAME, text))
+    _check(
+        _matches(_UUID, text) or (_matches(_CATALOG_NAME, text) and not _matches(_GUID_SHAPE, text)),
+        'catalog_name',
+    )
     return text
+
+
+def _is_ref(text: str) -> bool:
+    return 0 < len(text) <= 255 and all(_matches(_REF_SEGMENT, segment) for segment in text.split('/'))
+
+
+def _leading_identifier(text: object) -> Tuple[PermguardId, str]:
+    """The Permguard ID ``text`` starts with, and what follows it: it ends after the kind for a
+    singleton, after the name for an instance."""
+    org, path = _split(text, SCHEME, 'scheme')
+    _check(path is not None, 'shape')
+    every = (path or '').split('/')
+    _check(len(every) >= 4, 'shape')
+    # The tenant is read first, so that a text of the form before Permguard IDs is refused for it.
+    _tenant(every[2])
+    _check(every[3] in KINDS, 'kind')
+    own = every[: 4 if KINDS[every[3]] == 'never' else 5]
+    _check('' not in own, 'empty_segment')
+    identifier = _identifier_of(org, own)
+    return identifier, (path or '')[len('/'.join(own)) :]
 
 
 @dataclass(frozen=True)
@@ -282,73 +640,61 @@ class Reference:
     or Data Plane, ``/profile/native/zones/{zone}``, and below a Control Plane's zone
     ``/ledgers/{ledger}`` and an optional ``@{ref}``. A reference is never an identifier."""
 
-    identifier: Identifier
+    identifier: PermguardId
     tenant: str
     zone: Optional[str] = None
     ledger: Optional[str] = None
     ref: Optional[str] = None
 
     def __post_init__(self) -> None:
-        _canonical(self, Reference.parse, _INVALID_ARGUMENT, 'a reference')
+        _canonical(self, Reference.parse, 'a reference')
 
     @classmethod
     def parse(cls, text: str) -> Reference:
         """Reads ``text``, refused ``invalid_argument`` unless it is a reference's canonical form."""
-        try:
-            return cls._parse(text)
-        except _Malformed:
-            raise _refused(_INVALID_ARGUMENT, 'a reference', text) from None
+        return _reading('a reference', text, lambda: cls._parse(text))  # type: ignore[return-value]
 
     @classmethod
     def _parse(cls, text: str) -> Reference:
-        org, path = _front(text)
-        _check(path is not None)
-        path, at, ref = (path or '').partition('@')
-        _check(not path.endswith('/'))
-        segments = path.split('/')
-        _check(len(segments) >= 3)
-        kind = segments[2]
-        _check(kind in ('authority-plane', 'audit-plane', 'inventory-plane', 'control-plane', 'data-plane'))
-        if kind in ZONE_PLANES_KINDS:
-            named = 1
-        elif kind == 'authority-plane':
-            named = 0
-        else:
-            named = 1 if len(segments) > 3 and segments[3] != 'tenants' else 0
-        plane, below = segments[: 3 + named], segments[3 + named :]
-        identifier = _identifier_of(org, plane)
-        _check(len(below) >= 2 and below[0] == 'tenants' and _is_tenant(below[1]))
-        after = below[2:]
+        identifier, below = _leading_identifier(text)
+        path, at, ref = below.partition('@')
+        _check(not path.endswith('/'), 'trailing_slash')
+        kind = identifier.kind
+        _check(
+            kind in ('authority-plane', 'audit-plane', 'inventory-plane', 'control-plane', 'data-plane'), 'not_a_plane'
+        )
+        _check(path.startswith('/'), 'shape')
+        parts = _segments(path[1:])
+        _check(len(parts) >= 2 and parts[0] == TENANTS, 'shape')
+        _check(_is_tenant(parts[1]), 'tenant')
+        after = parts[2:]
+        holds_zones = kind in ('control-plane', 'data-plane')
         zone = ledger = None
         if after:
             # Only a Control or Data Plane holds zones, each under `profile/native`, and only a
             # Control Plane a zone's ledgers.
-            _check(
-                kind in ZONE_PLANES_KINDS
-                and after[:2] == ['profile', PROFILE]
-                and len(after) in (4, 6)
-                and after[2] == 'zones'
-            )
-            zone = _catalog(after[3])
-            if len(after) == 6:
-                _check(kind == 'control-plane' and after[4] == 'ledgers')
-                ledger = _catalog(after[5])
+            _check(holds_zones or after[0] != 'profile', 'profile_not_here')
+            _check(not (holds_zones and after[0] == 'zones'), 'profile_required')
+            _check(not (after[0] == 'profile' and len(after) > 1 and after[1] != PROFILE), 'profile_other')
+            _check(holds_zones and after[:3] == ['profile', PROFILE, 'zones'], 'shape')
+            if len(after) == 4:
+                zone = _catalog(after[3])
+            else:
+                _check(kind == 'control-plane' and len(after) == 6 and after[4] == 'ledgers', 'shape')
+                zone, ledger = _catalog(after[3]), _catalog(after[5])
         if at:
-            _check(
-                ledger is not None
-                and 0 < len(ref) <= 255
-                and all(_matches(_REF_SEGMENT, segment) for segment in ref.split('/'))
-            )
+            _check(ledger is not None, 'shape')
+            _check(_is_ref(ref), 'ref_name')
         held = object.__new__(cls)
         object.__setattr__(held, 'identifier', identifier)
-        object.__setattr__(held, 'tenant', below[1])
+        object.__setattr__(held, 'tenant', parts[1])
         object.__setattr__(held, 'zone', zone)
         object.__setattr__(held, 'ledger', ledger)
         object.__setattr__(held, 'ref', ref if at else None)
         return held
 
     def __str__(self) -> str:
-        text = f'{self.identifier}/tenants/{self.tenant}'
+        text = f'{self.identifier}/{TENANTS}/{self.tenant}'
         if self.zone is not None:
             text += f'/profile/{PROFILE}/zones/{self.zone}'
         if self.ledger is not None:
@@ -402,7 +748,7 @@ class Resource:
     ledger: Optional[str] = None
 
     def __post_init__(self) -> None:
-        _canonical(self, Resource.parse, _INVALID_ARGUMENT, 'a resource')
+        _canonical(self, Resource.parse, 'a resource')
 
     @classmethod
     def parse(cls, text: str) -> Resource:
@@ -410,8 +756,8 @@ class Resource:
         try:
             _check(isinstance(text, str))
             return cls._of(_resource_parts(text))
-        except _Malformed:
-            raise _refused(_INVALID_ARGUMENT, 'a resource', text) from None
+        except _Refused:
+            raise _refused('a resource', text, None) from None
 
     @classmethod
     def _of(cls, parts: Tuple[str, ...]) -> Resource:
@@ -435,7 +781,7 @@ class Resource:
 
     def __str__(self) -> str:
         if self.plane is None and (self.tenant, self.zone, self.ledger) != (None, None, None):
-            raise _refused(_INVALID_ARGUMENT, 'a resource', self)
+            raise _refused('a resource', self, None)
         return _resource_text(self._parts())
 
 
@@ -449,8 +795,8 @@ def _at_or_above(upper: Tuple[str, ...], lower: Tuple[str, ...]) -> bool:
 class Selector:
     """What a scope reaches: ``exactly`` one resource, ``under`` a resource and everything below it
     (``…/*``), ``native``, every native resource of a tenant on a Control or Data Plane
-    (``plane/{plane}/tenant/{tenant}/profile/native/*``), or ``every_tenant`` but ``administration``
-    on a Plane (``plane/{plane}/tenant/*``)."""
+    (``plane/{plane}/tenant/{tenant}/profile/native/*``), or ``every_tenant`` on a Plane, ``platform``
+    included (``plane/{plane}/tenant/*``)."""
 
     form: str
     plane: Optional[str] = None
@@ -459,7 +805,7 @@ class Selector:
     ledger: Optional[str] = None
 
     def __post_init__(self) -> None:
-        _canonical(self, Selector.parse, _INVALID_SELECTOR, 'a selector')
+        _canonical(self, Selector.parse, 'a selector', _INVALID_SELECTOR)
 
     @classmethod
     def parse(cls, text: str) -> Selector:
@@ -467,8 +813,8 @@ class Selector:
         try:
             _check(isinstance(text, str))
             return cls._parse(text)
-        except _Malformed:
-            raise _refused(_INVALID_SELECTOR, 'a selector', text) from None
+        except _Refused:
+            raise _refused('a selector', text, None, _INVALID_SELECTOR) from None
 
     @classmethod
     def _parse(cls, text: str) -> Selector:
@@ -511,8 +857,8 @@ class Selector:
             return _at_or_above(at, parts)
         if self.form == 'native':
             return len(parts) >= 3 and parts[:2] == at
-        # every_tenant: every tenant but `administration` on that Plane, never the Plane itself.
-        return parts != ('host',) and parts[0] == at[0] and len(parts) >= 2 and parts[1] != 'administration'
+        # every_tenant: every tenant on that Plane, `platform` included, never the Plane itself.
+        return parts != ('host',) and parts[0] == at[0] and len(parts) >= 2
 
     def __str__(self) -> str:
         at = self._at()
@@ -524,4 +870,4 @@ class Selector:
             return _resource_text(at) + '/*'
         if self.form == 'exactly':
             return _resource_text(at)
-        raise _refused(_INVALID_SELECTOR, 'a selector', self)
+        raise _refused('a selector', self, None, _INVALID_SELECTOR)

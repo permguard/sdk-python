@@ -21,7 +21,8 @@ class Refusal(Exception):
     `tls_client_certificate_required`; a token the Authority Plane issued, or a credential gave,
     other than the one asked,
     class `authorization`, code `unauthenticated`; an identifier, a reference or a resource not in
-    its canonical form, `invalid_argument`, and a selector, `invalid_selector`; a server whose
+    its canonical form, `invalid_argument`, and a selector, `invalid_selector`, a Permguard ID's
+    refusal naming its `reason`, the stable token of Permguard's vectors; a server whose
     certificate does not name the expected identifier (`expect_identifier`), class `conflict`, code
     `identity_mismatch`.
     """
@@ -39,6 +40,7 @@ class Refusal(Exception):
         *,
         http_status: Optional[int] = None,
         grpc_code: Optional[grpc.StatusCode] = None,
+        reason: Optional[str] = None,
     ) -> None:
         super().__init__(f'{code}: {message}' if code else message)
         self.error_class = error_class
@@ -46,3 +48,7 @@ class Refusal(Exception):
         self.message = message
         self.http_status = http_status
         self.grpc_code = grpc_code
+        #: Why an identifier, a prefix, a reference, a name or a SPIFFE ID is refused: the stable
+        #: token Permguard's vectors write beside the refusal, such as ``no_tenant``; ``None`` for
+        #: every other refusal.
+        self.reason = reason
