@@ -23,8 +23,8 @@ offset="${E2E_PORT_OFFSET:-0}"
 port() { echo $(($1 + offset)); }
 # The development identifiers config.local-tls.yml gives its Planes; its administrator is the identity
 # `administrator` of the tenant `administration`, proved by the Identity Source `local`.
-control_plane="permguard://localhost/global/local/control-plane/local"
-platform_plane="permguard://localhost/global/local/platform-plane"
+control_plane="permguard://cluster.local/global/default/control-plane/local"
+platform_plane="permguard://cluster.local/global/default/platform-plane"
 
 binaries() {
   local work="$1"
