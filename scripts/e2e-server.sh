@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Starts the Permguard this SDK pins (PERMGUARD_CONTRACT) as one all-in-one process on loopback,
-# its Data Plane and Control Plane on TLS, publishes a ledger `e2e/policies` of the tenant
-# `application` that permits `User:alice` to `read` and nothing else, and waits until the Data
-# Plane serves it. The Data Plane listens on 127.0.0.1:7443, or 7443 plus E2E_PORT_OFFSET when
-# another server holds the usual ports; the Platform Plane on 11443 plus the offset.
+# in its development configuration whose Planes listen over TLS (config.local-tls.yml), its volume
+# `volume` in the directory, publishes a ledger `e2e/policies` of the tenant `application` that
+# permits `User:alice` to `read` and nothing else, and waits until the Data Plane serves it. The Data
+# Plane listens on 127.0.0.1:7443, or 7443 plus E2E_PORT_OFFSET when another server holds the usual
+# ports; the Platform Plane on 11443 plus the offset.
 #
 # A release tag is downloaded; a commit is built beforehand, its binaries in E2E_PERMGUARD_BIN.
 #
@@ -20,7 +21,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 offset="${E2E_PORT_OFFSET:-0}"
 port() { echo $(($1 + offset)); }
-# The development identifiers config.local.yml gives its Planes; its administrator is the identity
+# The development identifiers config.local-tls.yml gives its Planes; its administrator is the identity
 # `administrator` of the tenant `administration`, proved by the Identity Source `local`.
 control_plane="permguard://localhost/global/local/control-plane/local"
 platform_plane="permguard://localhost/global/local/platform-plane"
@@ -51,28 +52,12 @@ binaries() {
 
 configure() {
   local work="$1"
-  curl -fsSL "https://raw.githubusercontent.com/permguard/permguard/${pin}/crates/permguard-all-in-one/config.local.yml" \
+  curl -fsSL "https://raw.githubusercontent.com/permguard/permguard/${pin}/crates/permguard-all-in-one/config.local-tls.yml" \
     -o "$work/config.yml"
-  for p in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
-    perl -pi -e "s/(127\.0\.0\.1|localhost):${p}\b/\$1:$(port $p)/g" "$work/config.yml"
-  done
-  # The Control and Data Plane on TLS, each serving its own credential, which the CLI proves by its
-  # URI SAN: a credential is presented over TLS only.
-  python3 - "$work/config.yml" "$(port 6443)" "$(port 7443)" <<'PYTHON'
-import re, sys
-path, control, data = sys.argv[1], sys.argv[2], sys.argv[3]
-text = open(path).read()
-for plane, port, credential in (('controlPlane', control, 'control-plane'), ('dataPlane', data, 'data-plane')):
-    tls = '      tls:\n        cert: tls/%s.pem\n        key: tls/%s.key\n' % (credential, credential)
-    listener = re.compile(r'(%s:\n  public:\n    http:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)'
-                          r'(    grpc:\n      enabled: true\n      addr: 127\.0\.0\.1:%s\n)' % (plane, port, port))
-    replaced, count = listener.subn(
-        lambda m: m.group(1) + f'      public_url: "https://localhost:{port}"\n' + tls + m.group(2) + tls, text)
-    if count != 1:
-        sys.exit(f'{path}: no {plane} listener on {port} to put on TLS')
-    text = replaced
-open(path, 'w').write(text)
-PYTHON
+  OFFSET="$offset" perl -pi -e '
+    s/(127\.0\.0\.1|localhost):(5443|5444|5445|6443|7443|8443|9443|10443|11443)\b/$1.":".($2+$ENV{OFFSET})/ge;
+    s/^working_dir: .*$/working_dir: volume/;
+  ' "$work/config.yml"
 }
 
 serve() {
@@ -86,7 +71,7 @@ serve() {
 
 publish() {
   local work="$1"
-  local tls="$work/.volume/all-in-one/tls"
+  local tls="$work/volume/tls"
   local control="https://localhost:$(port 6443)"
   local data="https://localhost:$(port 7443)"
   local platform="https://localhost:$(port 11443)"

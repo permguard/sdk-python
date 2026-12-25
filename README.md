@@ -354,7 +354,7 @@ hatch build
 ```
 
 `proto/permguard/data/v1/pdp.proto` and `contracts/vectors/` are copies of the Permguard `PERMGUARD_CONTRACT` names; `bash scripts/check-contract.sh` checks them, and the bindings are regenerated with grpcio-tools 1.70.0 whenever the proto changes.
-`bash scripts/e2e-server.sh` starts that Permguard with a ledger the end-to-end tests ask, a release downloaded, a commit from the binaries `E2E_PERMGUARD_BIN` names, and prints its directory.
+`bash scripts/e2e-server.sh` starts that Permguard from its `config.local-tls.yml`, every Plane over TLS, with a ledger the end-to-end tests ask, a release downloaded, a commit from the binaries `E2E_PERMGUARD_BIN` names, and prints its directory.
 Then `E2E_DIR=<directory> E2E_HTTP=https://localhost:7443 E2E_GRPC=grpcs://localhost:7443 E2E_PLATFORM=https://localhost:11443 python -m pytest -q e2e`; `E2E_PORT_OFFSET` moves every port when another server holds them.
 
 A release tag publishes to PyPI.

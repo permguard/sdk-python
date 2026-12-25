@@ -26,7 +26,7 @@ def _variable(name: str) -> str:
 
 
 def _tls(name: str) -> str:
-    return os.path.join(_variable('E2E_DIR'), '.volume', 'all-in-one', 'tls', name)
+    return os.path.join(_variable('E2E_DIR'), 'volume', 'tls', name)
 
 
 def _ask(subject: str) -> EvaluateRequest:
