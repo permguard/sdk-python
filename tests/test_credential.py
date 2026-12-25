@@ -553,7 +553,7 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
     the Platform Plane's identifier, the Audit and Inventory Planes, the infrastructure's sources
     and the digest."""
     authority_plane = {'identifier': AUTHORITY, 'url': planes.authority_plane.url, 'issuer': ISSUER}
-    checked: Dict[str, Any] = {'version': 1, 'org': 'localhost', 'partition': 'global', 'authority': authority_plane}
+    checked: Dict[str, Any] = {'version': 1, 'org': 'cluster.local', 'partition': 'global', 'authority': authority_plane}
     read: List[Dict[str, Any]] = [
         checked,
         {
@@ -596,10 +596,10 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
         (naming(identifier='not an identifier'), 'names no identifier'),
         (naming(identifier='permguard://cluster.local/global/default/platform-plane'), 'not an Authority Plane'),
         (naming(identifier=f'{AUTHORITY}/tenants/application/workload/billing'), 'not an Authority Plane'),
-        (naming(identifier='permguard://acme.com/global/local/authority-plane'), 'of localhost/global'),
-        (naming(identifier=f'permguard://localhost/{OTHER_PARTITION}/local/authority-plane'), 'of localhost/global'),
+        (naming(identifier='permguard://acme.com/global/local/authority-plane'), 'of cluster.local/global'),
+        (naming(identifier=f'permguard://cluster.local/{OTHER_PARTITION}/local/authority-plane'), 'of cluster.local/global'),
         ({**checked, 'org': 'acme.com'}, 'of acme.com/global'),
-        ({**checked, 'partition': OTHER_PARTITION}, f'of localhost/{OTHER_PARTITION}'),
+        ({**checked, 'partition': OTHER_PARTITION}, f'of cluster.local/{OTHER_PARTITION}'),
         (naming(url='http://ap.localhost:8443'), 'not reached over https'),
         (naming(url='https://'), 'not reached over https'),
         (naming(url=None), 'not reached over https'),
@@ -711,7 +711,7 @@ def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Plane
     another installation."""
     for resource in (
         'permguard://acme.com/global/eu-west-1/data-plane/dp-01',
-        f'permguard://localhost/{OTHER_PARTITION}/local/data-plane/dp-01',
+        f'permguard://cluster.local/{OTHER_PARTITION}/local/data-plane/dp-01',
     ):
         with Client(
             planes.mtls.url,
@@ -723,7 +723,7 @@ def test_a_destination_of_another_partition_is_never_asked_a_token(planes: Plane
             refusal = _refused(lambda client=client: client.evaluate(_ask()))
         assert (refusal.error_class, refusal.code) == ('validation', 'usage'), refusal.message
         assert refusal.message == (
-            f"the resource {resource} is not of the Platform Plane's partition, localhost/global: "
+            f"the resource {resource} is not of the Platform Plane's partition, cluster.local/global: "
             'its tokens would be asked of another installation'
         )
     assert not planes.token_asks and not planes.data_seen.requests

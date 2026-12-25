@@ -280,7 +280,7 @@ class Planes:
         self.platform_document = {
             'version': 1,
             'platform': PLATFORM,
-            'org': 'localhost',
+            'org': 'cluster.local',
             'partition': 'global',
             'infrastructure': {'sources': [{'name': 'local', 'kind': 'x509'}]},
             'authority': {'identifier': AUTHORITY, 'url': self.authority_plane.url, 'issuer': ISSUER},
