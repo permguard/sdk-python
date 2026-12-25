@@ -208,7 +208,7 @@ def test_a_private_key_or_a_jwt_others_can_read_is_refused(authority: Authority)
 def test_a_certificate_names_at_most_one_permguard_id_with_its_own_key(authority: Authority) -> None:
     """An external PKI: a certificate naming two Permguard IDs is refused, from its files and given
     with a token alike; a credential proves one."""
-    cert, key = authority.credential('many', uris=(ORDERS, 'permguard://localhost/global/local/application/other'))
+    cert, key = authority.credential('many', uris=(ORDERS, 'permguard://cluster.local/global/default/application/other'))
     refusal = _refused(lambda: Credential.from_files(cert=cert, key=key))
     assert refusal.code == 'usage' and '2 Permguard IDs' in refusal.message
     with open(cert, 'rb') as chain, open(key, 'rb') as own:
@@ -328,7 +328,7 @@ def test_a_certificate_sends_a_client_id_only_when_it_names_a_permguard_id(
 @pytest.mark.parametrize(
     ('override', 'says'),
     [
-        ({'claims': {'aud': 'permguard://localhost/global/local/data-plane/dp-02'}}, 'is not for'),
+        ({'claims': {'aud': 'permguard://cluster.local/global/default/data-plane/dp-02'}}, 'is not for'),
         ({'claims': {'iss': 'https://elsewhere'}}, 'another issuer'),
         ({'claims': {'cnf': {'x5t#S256': 'x'}}, 'answer': {'token_type': 'DPoP'}}, 'another confirmation'),
         ({'answer': {'token_type': 'Bearer'}}, 'a Bearer token where a DPoP one'),
@@ -558,7 +558,7 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
         checked,
         {
             **checked,
-            'platform': 'permguard://localhost/global/local/audit-plane',
+            'platform': 'permguard://cluster.local/global/default/audit-plane',
             'infrastructure': 'none',
             'audit': {'identifier': 7, 'url': 'http://audit', 'history': 'none'},
             'inventory': [],
@@ -594,7 +594,7 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
         (without('authority'), 'names no Authority Plane'),
         (naming(identifier=None), "names no Authority Plane's identifier"),
         (naming(identifier='not an identifier'), 'names no identifier'),
-        (naming(identifier='permguard://localhost/global/local/platform-plane'), 'not an Authority Plane'),
+        (naming(identifier='permguard://cluster.local/global/default/platform-plane'), 'not an Authority Plane'),
         (naming(identifier=f'{AUTHORITY}/tenants/application/workload/billing'), 'not an Authority Plane'),
         (naming(identifier='permguard://acme.com/global/local/authority-plane'), 'of localhost/global'),
         (naming(identifier=f'permguard://localhost/{OTHER_PARTITION}/local/authority-plane'), 'of localhost/global'),
@@ -618,7 +618,7 @@ def test_the_platform_plane_document_is_checked_as_the_specification_asks_a_clie
     assert len(planes.token_asks) == 1
 
 
-AUTHORITY_ELSEWHERE = 'permguard://localhost/global/elsewhere/authority-plane'
+AUTHORITY_ELSEWHERE = 'permguard://cluster.local/global/elsewhere/authority-plane'
 OTHER_PARTITION = '0198f2aa-0000-7000-8000-000000000010'
 
 
@@ -684,7 +684,7 @@ def test_expect_identifier_trusts_only_the_plane_named(planes: Planes) -> None:
         assert client.evaluate(_ask()).decision
     asks = len(planes.token_asks)
     for server in (planes.tls, planes.named):
-        other = 'permguard://localhost/global/local/data-plane/dp-02' if server is planes.named else DATA_PLANE
+        other = 'permguard://cluster.local/global/default/data-plane/dp-02' if server is planes.named else DATA_PLANE
         seen = len(planes.data_seen.requests)
         with Client(
             server.url,
@@ -875,7 +875,7 @@ def test_a_token_given_is_refused_unless_it_is_the_one_its_key_and_destination_n
         assert refusal.code == 'usage' and says in refusal.message, refusal.message
     # For another Data Plane, `usage`; expired, `unauthenticated`: refused before anything is sent.
     elsewhere = token_of(
-        {'aud': ['permguard://localhost/global/local/data-plane/dp-02'], 'exp': later, 'cnf': {'jkt': key.jkt}}
+        {'aud': ['permguard://cluster.local/global/default/data-plane/dp-02'], 'exp': later, 'cnf': {'jkt': key.jkt}}
     )
     ended_at = int(time.time()) - 1
     ended = token_of({'aud': DATA_PLANE, 'exp': ended_at, 'cnf': {'jkt': key.jkt}})

@@ -15,7 +15,7 @@ import pytest
 from permguard import Action, Client, Credential, Entity, EvaluateRequest, Evaluation, Refusal
 
 # The development identifiers the all-in-one gives its Data Plane.
-DATA_PLANE = 'permguard://localhost/global/local/data-plane/local'
+DATA_PLANE = 'permguard://cluster.local/global/default/data-plane/local'
 
 
 def _variable(name: str) -> str:
