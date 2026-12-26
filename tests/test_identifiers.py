@@ -190,12 +190,14 @@ def test_a_reference_reads_in_the_native_form_and_writes_back(entry: Dict[str, A
 
 def test_a_reference_part_never_carries_another() -> None:
     """A part given to a Reference is read back from the text it writes: a zone holding a ledger and
-    a ledger holding a ref are refused for their own spelling, never split into two parts."""
+    a ledger holding a ref are refused for their own spelling, never split into two parts. Each name in
+    them is valid, so the text written from the parts is a valid reference: only reading each part back
+    refuses it."""
     control = PermguardId.parse('permguard://acme.com/global/eu-west-1/platform/control-plane/billing')
     platform = Tenant.PLATFORM
     for zone, ledger, ref, reason in (
-        ('delivery/ledgers/x', None, None, 'catalog_name'),
-        ('delivery', 'x@main', None, 'catalog_name'),
+        ('delivery/ledgers/release-pipeline', None, None, 'catalog_name'),
+        ('delivery', 'release-pipeline@main', None, 'catalog_name'),
         ('delivery', 'release', 'main@other', 'ref_name'),
         ('delivery', None, 'main', 'shape'),
     ):
