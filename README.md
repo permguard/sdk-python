@@ -318,16 +318,21 @@ class HandedJwt(Credential):
 
 ## Permguard IDs, references and selectors
 
-`permguard.PermguardId`, `PermguardIdPrefix`, `Name`, `Scope`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, the resources of a Control or Data Plane in the resource profile `native`.
+`permguard.PermguardId`, `PermguardIdPrefix`, `Name`, `Tenant`, `Kind`, `ObjectKind`, `Scope`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, the resources of a Control or Data Plane in the resource profile `native`.
 A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant `platform` or an Account ID of 16 digits, a singleton Plane never named, every instance always named, and a name a UUID v7 or a chosen name.
+Every constructor takes a `Tenant`, a `Kind`, an `ObjectKind` and a `Name`, each read in its one spelling with its `parse` or taken from its constants, so a part that was never checked cannot be written: a plain `str` raises `TypeError`.
 
 ```python
-from permguard import PermguardId, Reference, Resource, Scope, Selector
+from permguard import Kind, Name, ObjectKind, PermguardId, PermguardIdPrefix, Reference, Resource, Scope, Selector, Tenant
 
 scope = Scope("acme.com", "global", "eu-west-1")
-data_plane = PermguardId.instance(scope, "platform", "data-plane", "billing-dp-01")
-billing = PermguardId.pool_object(scope, "platform", "default", "workload", "billing")
+data_plane = PermguardId.instance(scope, Tenant.PLATFORM, Kind.DATA_PLANE, Name.parse("billing-dp-01"))
+billing = PermguardId.pool_object(scope, Tenant.PLATFORM, Name.parse("default"), ObjectKind.WORKLOAD, Name.parse("billing"))
 billing.to_spiffe()  # 'spiffe://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing'
+
+# Every Control Plane of an Account ID, never written by hand.
+control_planes = PermguardIdPrefix.for_instances(scope, Tenant.parse("1048293746102938"), Kind.CONTROL_PLANE)
+str(control_planes)  # 'permguard://acme.com/global/eu-west-1/1048293746102938/control-plane/'
 
 ledger = Reference.parse(
     "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release"
@@ -335,6 +340,11 @@ ledger = Reference.parse(
 zone = Selector.parse("plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*")
 zone.covers(Resource("data", "platform", "0198f2aa-0000-7000-8000-000000000010"))  # True
 ```
+
+A prefix is made with `for_scope`, `for_tenant`, `for_instances`, `for_pool` or `for_pool_objects`, and reads back its `region`, `tenant`, `kind`, `pool` and `object_kind`, each `None` where the prefix stops before it.
+`for_instances` refuses a singleton's kind, below which nothing lies, with the reason `covers_nothing`, and a kind only `platform` has under an Account ID with `platform_kind`.
+A `Reference` is read with `parse` or made from its parts, the Plane's `PermguardId`, a `Tenant`, then the zone, the ledger and the ref, and refused as its text would be.
+The SDK never generates a name: a UUID v7 is generated once, by the server that creates the resource.
 
 Any other spelling, another profile, none where a zone follows, or `profile/*`, raises `Refusal` with class `validation` and code `invalid_argument`, or `invalid_selector` for a selector: never normalised, never read as `native`.
 A Permguard ID, a prefix, a reference, a name or a SPIFFE ID refused names its `reason`, the stable token of Permguard's vectors, such as `no_tenant` for the form before Permguard IDs.

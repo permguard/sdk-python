@@ -14,7 +14,7 @@ from permguard._http_transport import HTTPTransport
 from permguard._tokens import Authorizer
 from permguard._transport import Transport
 from permguard.credential import Credential, platform_endpoint_of
-from permguard.identifiers import PermguardId
+from permguard.identifiers import Kind, PermguardId
 from permguard.models import Configuration, EvaluateRequest, EvaluateResponse
 
 #: What a credential carries, never a static header.
@@ -59,7 +59,7 @@ class Client:
                 raise usage(f'the {name} header is a credential: give it as credential=Credential.from_token(...)')
         if resource is not None:
             destination = PermguardId.parse(resource)
-            if destination.kind != 'data-plane':
+            if destination.kind != Kind.DATA_PLANE:
                 raise usage(f'{resource} is not a Data Plane: the decisions are asked of one')
         if expect_identifier:
             if resource is None:

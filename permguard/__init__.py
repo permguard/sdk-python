@@ -19,7 +19,18 @@ from permguard._tokens import TokenEndpoint
 from permguard.client import Client
 from permguard.credential import Certificate, Credential, Token, TokenRequest
 from permguard.errors import Refusal
-from permguard.identifiers import Name, PermguardId, PermguardIdPrefix, Reference, Resource, Scope, Selector
+from permguard.identifiers import (
+    Kind,
+    Name,
+    ObjectKind,
+    PermguardId,
+    PermguardIdPrefix,
+    Reference,
+    Resource,
+    Scope,
+    Selector,
+    Tenant,
+)
 from permguard.models import (
     Action,
     Attestation,
@@ -60,7 +71,9 @@ __all__ = [
     'EvaluationsSemantic',
     'Evidence',
     'EvidencePosition',
+    'Kind',
     'Name',
+    'ObjectKind',
     'PartitionInput',
     'PartitionInputs',
     'PermguardId',
@@ -74,6 +87,7 @@ __all__ = [
     'Scope',
     'Selector',
     'StoreScope',
+    'Tenant',
     'Token',
     'TokenEndpoint',
     'TokenRequest',

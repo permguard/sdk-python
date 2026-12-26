@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 
 from permguard import _https
 from permguard.errors import Refusal
-from permguard.identifiers import PermguardId
+from permguard.identifiers import Kind, PermguardId
 
 DOCUMENT_PATH = '/.well-known/permguard-platform'
 DOCUMENT_VERSION = 1
@@ -72,7 +72,7 @@ def read_document(endpoint: str, payload: Any) -> AuthorityPlane:
         named = PermguardId.parse(text)
     except Refusal as refusal:
         raise _malformed(endpoint, f'names no identifier: {refusal.message}') from refusal
-    if named.kind != 'authority-plane':
+    if named.kind != Kind.AUTHORITY_PLANE:
         raise _malformed(endpoint, f'names {named}, not an Authority Plane')
     if (named.org, named.partition) != (org, partition):
         raise _malformed(endpoint, f'names {named}, not the Authority Plane of {org}/{partition}')

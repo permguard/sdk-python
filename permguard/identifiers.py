@@ -17,6 +17,10 @@ Control or Data Plane, every resource sits in the resource profile ``native``: a
 ``plane/{plane}/tenant/{tenant}/profile/native/zone/{zone}/*``. A text is read only in its canonical
 form and written back unchanged: any other spelling is refused, never normalised.
 
+Every constructor, of an identifier, a prefix or a reference, takes the SDK's own types,
+:class:`Tenant`, :class:`Kind`, :class:`ObjectKind` and :class:`Name`, each a text read in its one
+spelling when it is made: a part that was never read is refused with ``TypeError``, never written.
+
 A refusal is a :class:`permguard.Refusal` of class ``validation``: ``invalid_argument`` for an
 identifier, a prefix, a reference, a name, a SPIFFE ID or a resource, with the stable ``reason`` of
 Permguard's crate ``permguard-id`` for the first five, and ``invalid_selector`` for a selector. The
@@ -28,7 +32,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Pattern, Tuple
+from typing import Callable, ClassVar, Dict, List, Optional, Pattern, Tuple, Type, TypeVar
 
 from permguard.errors import Refusal
 
@@ -42,9 +46,8 @@ PLATFORM = 'platform'
 #: The segment that opens what a Plane holds of a tenant, in a reference: never a name.
 TENANTS = 'tenants'
 
-#: Each kind, the fifth segment, and whether its identifier takes a name: a singleton, one per
-#: partition, ``never``; an instance ``always``. There is no third rule.
-KINDS = {
+# The grammar's tables, as text: the types below are built from them.
+_KIND_NAMING = {
     'platform-plane': 'never',
     'authority-plane': 'never',
     'audit-plane': 'always',
@@ -57,13 +60,9 @@ KINDS = {
     # An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
     'infrastructure-host': 'always',
 }
-#: The kinds an Account ID may have too: every other kind is only ever the tenant ``platform``'s.
-TENANT_KINDS = ('control-plane', 'data-plane', 'identity-pool')
-#: The kinds named by a Host's host_id, a UUID v7.
-HOST_KINDS = ('host', 'infrastructure-host')
-#: What an identity pool holds, the seventh segment: every object kind of the grammar, Community's
-#: four first, then Enterprise's. Every one is parsed; which a product serves is the product's.
-OBJECT_KINDS = (
+_TENANT_KINDS = ('control-plane', 'data-plane', 'identity-pool')
+_HOST_KINDS = ('host', 'infrastructure-host')
+_OBJECT_KINDS = (
     'identity',
     'workload',
     'application',
@@ -78,8 +77,6 @@ OBJECT_KINDS = (
     'mcp-server',
     'tool',
 )
-#: The object kinds Community serves.
-COMMUNITY_OBJECT_KINDS = OBJECT_KINDS[:4]
 #: The Planes whose resources go below the tenant, in the resource profile ``native``.
 ZONE_PLANES = ('control', 'data')
 PROFILE = 'native'
@@ -100,10 +97,10 @@ REASONS = {
     'partition': 'the partition is `global` or a UUID in lower case with hyphens',
     'tenant': 'a tenant is `platform` or an Account ID, exactly 16 decimal digits, the first not `0`',
     'no_tenant': 'the fourth segment is the tenant, `platform` or an Account ID, and the kind the fifth',
-    'kind': 'the fifth segment is a kind: ' + ', '.join(KINDS),
+    'kind': 'the fifth segment is a kind: ' + ', '.join(_KIND_NAMING),
     'platform_kind': 'only a Control Plane, a Data Plane and an identity pool are of an Account ID',
     'pool_required': 'an identity pool always has its pool, `default` in Community',
-    'object_kind': 'an object kind is ' + ', '.join(OBJECT_KINDS),
+    'object_kind': 'an object kind is ' + ', '.join(_OBJECT_KINDS),
     'object_id_required': 'an object kind is always followed by its id',
     'object_outside_pool': 'an object kind follows only `identity-pool/{pool}`',
     'host_name': "a Host's name is its host_id, a UUID v7 in lower case",
@@ -239,13 +236,13 @@ def _name(text: str) -> str:
 def _tenant(text: str) -> str:
     """The fourth segment: a tenant. A kind there, or the kind ``application`` of before, is the form
     before Permguard IDs."""
-    _check(_is_tenant(text), 'no_tenant' if text in KINDS or text == 'application' else 'tenant')
+    _check(_is_tenant(text), 'no_tenant' if text in _KIND_NAMING or text == 'application' else 'tenant')
     return text
 
 
 def _kind(text: str, tenant: str) -> str:
-    _check(text in KINDS, 'kind')
-    _check(text in TENANT_KINDS or tenant == PLATFORM, 'platform_kind')
+    _check(text in _KIND_NAMING, 'kind')
+    _check(text in _TENANT_KINDS or tenant == PLATFORM, 'platform_kind')
     return text
 
 
@@ -283,59 +280,215 @@ def _identifier_of(org: str, segments: List[str]) -> PermguardId:
     if kind == 'identity-pool':
         _check(tail, 'pool_required')
         if len(tail) == 2:
-            raise _Refused('object_id_required' if tail[1] in OBJECT_KINDS else 'object_kind')
+            raise _Refused('object_id_required' if tail[1] in _OBJECT_KINDS else 'object_kind')
         _check(len(tail) in (1, 3), 'shape')
         name = _name(tail[0])
         if len(tail) == 3:
-            _check(tail[1] in OBJECT_KINDS, 'object_kind')
+            _check(tail[1] in _OBJECT_KINDS, 'object_kind')
             object_kind, object_id = tail[1], _name(tail[2])
     elif not tail:
-        _check(KINDS[kind] == 'never', 'name_required')
-    elif KINDS[kind] == 'never':
+        _check(_KIND_NAMING[kind] == 'never', 'name_required')
+    elif _KIND_NAMING[kind] == 'never':
         raise _Refused('name_refused')
     elif len(tail) == 1:
-        if kind in HOST_KINDS:
+        if kind in _HOST_KINDS:
             # A Host's name is its host_id: refused as that, whatever else is wrong with it.
             _check(_uuid_shaped(tail[0]) and _matches(_UUID_V7, tail[0]), 'host_name')
         name = _name(tail[0])
     else:
-        raise _Refused('object_outside_pool' if tail[1] in OBJECT_KINDS else 'shape')
+        raise _Refused('object_outside_pool' if tail[1] in _OBJECT_KINDS else 'shape')
     return PermguardId._read(
         org=org,
         partition=partition,
         region=region,
-        tenant=tenant,
-        kind=kind,
-        name=name,
-        object_kind=object_kind,
-        object_id=object_id,
+        tenant=Tenant._checked(tenant),
+        kind=Kind._checked(kind),
+        name=None if name is None else Name._checked(name),
+        object_kind=None if object_kind is None else ObjectKind._checked(object_kind),
+        object_id=None if object_id is None else Name._checked(object_id),
     )
 
 
-class Name(str):
-    """A ``{name}``, ``{pool}`` or ``{id}``: a UUID v7 in its one spelling, lower-case hexadecimal,
-    or a chosen name, ``[a-z0-9]``, then ``[a-z0-9-]``, 1 to 63 characters, ending with a letter or
-    a digit, never shaped as a UUID. ``tenants`` is never a name. A text, checked when it is made."""
+_Part = TypeVar('_Part', bound='_Text')
+
+
+class _Text(str):
+    """A part of a Permguard ID: a text in its one spelling, checked when it is made, so that every
+    constructor takes a value that is already valid."""
 
     __slots__ = ()
+    #: What the part is, for a refusal's message.
+    _what = 'a part'
 
-    def __new__(cls, text: str) -> Name:
-        def read() -> str:
-            _check(isinstance(text, str), 'name')
-            return _name(text)
+    def __new__(cls: Type[_Part], text: str) -> _Part:
+        def read() -> None:
+            _check(isinstance(text, str), cls._reason)
+            cls._read(text)
 
-        _reading('a name', text, read)
-        return super().__new__(cls, text)
+        _reading(cls._what, text, read)
+        return str.__new__(cls, text)
+
+    #: The reason a text that is no such part is refused for.
+    _reason = 'shape'
 
     @classmethod
-    def parse(cls, text: str) -> Name:
-        """Reads ``text``, refused ``invalid_argument`` unless it is a name."""
+    def _read(cls, text: str) -> None:
+        raise NotImplementedError
+
+    @classmethod
+    def _checked(cls: Type[_Part], text: str) -> _Part:
+        """A text the grammar has already read as this part."""
+        return str.__new__(cls, text)
+
+    @classmethod
+    def parse(cls: Type[_Part], text: str) -> _Part:
+        """Reads ``text``, refused ``invalid_argument`` unless it is this part in its one spelling."""
         return cls(text)
+
+
+class Name(_Text):
+    """A ``{name}``, ``{pool}`` or ``{id}``: a UUID v7 in its one spelling, lower-case hexadecimal,
+    or a chosen name, ``[a-z0-9]``, then ``[a-z0-9-]``, 1 to 63 characters, ending with a letter or
+    a digit, never shaped as a UUID. ``tenants`` is never a name. A text, checked when it is made.
+
+    The SDK never generates one: a name is generated once, by the server that creates the resource."""
+
+    __slots__ = ()
+    _what = 'a name'
+    _reason = 'name'
+
+    @classmethod
+    def _read(cls, text: str) -> None:
+        _name(text)
 
     @property
     def is_uuid(self) -> bool:
         """Whether the name is a UUID v7, rather than a chosen name."""
         return _uuid_shaped(self)
+
+
+class Tenant(_Text):
+    """Who a resource is of, always the fourth segment: :attr:`PLATFORM`, the installation's own
+    tenant, or an Account ID, exactly 16 decimal digits, the first not ``0``. Which tenants exist is
+    the Authority Plane's tenant directory, never the parser's."""
+
+    __slots__ = ()
+    _what = 'a tenant'
+    _reason = 'tenant'
+    #: ``platform``, the installation's own tenant.
+    PLATFORM: ClassVar[Tenant]
+
+    @classmethod
+    def _read(cls, text: str) -> None:
+        _check(_is_tenant(text), 'tenant')
+
+    @property
+    def is_platform(self) -> bool:
+        """Whether this is ``platform`` rather than an Account ID."""
+        return str(self) == PLATFORM
+
+
+class Kind(_Text):
+    """What a resource is, always the fifth segment: a singleton, one per partition and never named,
+    or an instance, always named. One constant per kind, :attr:`CONTROL_PLANE` among them."""
+
+    __slots__ = ()
+    _what = 'a kind'
+    _reason = 'kind'
+    PLATFORM_PLANE: ClassVar[Kind]
+    AUTHORITY_PLANE: ClassVar[Kind]
+    AUDIT_PLANE: ClassVar[Kind]
+    INVENTORY_PLANE: ClassVar[Kind]
+    CONTROL_PLANE: ClassVar[Kind]
+    DATA_PLANE: ClassVar[Kind]
+    HOST: ClassVar[Kind]
+    #: A tenant's identity pool: its name is the pool, and below it its objects.
+    IDENTITY_POOL: ClassVar[Kind]
+    #: Enterprise's Tenant Plane: parsed, run by no Community product.
+    TENANT_PLANE: ClassVar[Kind]
+    #: An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
+    INFRASTRUCTURE_HOST: ClassVar[Kind]
+
+    @classmethod
+    def _read(cls, text: str) -> None:
+        _check(text in _KIND_NAMING, 'kind')
+
+    @property
+    def naming(self) -> str:
+        """``never`` for a singleton, ``always`` for an instance: there is no third rule."""
+        return _KIND_NAMING[self]
+
+    @property
+    def platform_only(self) -> bool:
+        """Whether this kind is only ever the tenant ``platform``'s: every kind but a Control Plane,
+        a Data Plane and an identity pool."""
+        return self not in _TENANT_KINDS
+
+    @property
+    def named_by_host_id(self) -> bool:
+        """Whether this kind's name is its host_id, a UUID v7: a Host's, federated or not."""
+        return self in _HOST_KINDS
+
+
+class ObjectKind(_Text):
+    """What an identity pool holds, the seventh segment, only after ``identity-pool/{pool}/``. Every
+    object kind of the grammar is read, Enterprise's included; Community serves four of them."""
+
+    __slots__ = ()
+    _what = 'an object kind'
+    _reason = 'object_kind'
+    IDENTITY: ClassVar[ObjectKind]
+    WORKLOAD: ClassVar[ObjectKind]
+    APPLICATION: ClassVar[ObjectKind]
+    IDENTITY_SOURCE: ClassVar[ObjectKind]
+    GROUP: ClassVar[ObjectKind]
+    ROLE: ClassVar[ObjectKind]
+    PERMISSION: ClassVar[ObjectKind]
+    SERVICE_CATALOG: ClassVar[ObjectKind]
+    AI_GATEWAY: ClassVar[ObjectKind]
+    MODEL: ClassVar[ObjectKind]
+    MCP_GATEWAY: ClassVar[ObjectKind]
+    MCP_SERVER: ClassVar[ObjectKind]
+    TOOL: ClassVar[ObjectKind]
+
+    @classmethod
+    def _read(cls, text: str) -> None:
+        _check(text in _OBJECT_KINDS, 'object_kind')
+
+    @property
+    def is_served_by_community(self) -> bool:
+        """Whether Community serves this object kind: identity, workload, application, identity-source."""
+        return self in _OBJECT_KINDS[:4]
+
+
+Tenant.PLATFORM = Tenant._checked(PLATFORM)
+for _text in _KIND_NAMING:
+    setattr(Kind, _text.upper().replace('-', '_'), Kind._checked(_text))
+for _text in _OBJECT_KINDS:
+    setattr(ObjectKind, _text.upper().replace('-', '_'), ObjectKind._checked(_text))
+del _text
+
+#: Each kind and whether its identifier takes a name: a singleton ``never``, an instance ``always``.
+KINDS: Dict[Kind, str] = {Kind._checked(kind): naming for kind, naming in _KIND_NAMING.items()}
+#: The kinds an Account ID may have too: every other kind is only ever the tenant ``platform``'s.
+TENANT_KINDS: Tuple[Kind, ...] = tuple(Kind._checked(kind) for kind in _TENANT_KINDS)
+#: The kinds named by a Host's host_id, a UUID v7.
+HOST_KINDS: Tuple[Kind, ...] = tuple(Kind._checked(kind) for kind in _HOST_KINDS)
+#: What an identity pool holds: every object kind of the grammar, Community's four first, then
+#: Enterprise's. Every one is parsed; which a product serves is the product's.
+OBJECT_KINDS: Tuple[ObjectKind, ...] = tuple(ObjectKind._checked(kind) for kind in _OBJECT_KINDS)
+#: The object kinds Community serves.
+COMMUNITY_OBJECT_KINDS: Tuple[ObjectKind, ...] = OBJECT_KINDS[:4]
+
+
+def _typed(value: object, expected: type, what: str) -> None:
+    """Refuses a part that is not of its type: a text is read with that type's ``parse`` first, so
+    that no constructor takes a value that was never checked."""
+    if not isinstance(value, expected):
+        raise TypeError(
+            f'{what} is a {expected.__name__}, not a {type(value).__name__}: '
+            f'a text is read with {expected.__name__}.parse first'
+        )
 
 
 @dataclass(frozen=True)
@@ -364,19 +517,31 @@ class PermguardId:
     ``name`` is the sixth segment, an instance's name or the pool of an ``identity-pool``; a
     singleton has none. ``object_kind`` and ``object_id`` are only below ``identity-pool/{pool}``.
     Read with :meth:`parse` or made with :meth:`singleton`, :meth:`instance`,
-    :meth:`identity_pool` or :meth:`pool_object`, which refuse what the parser refuses."""
+    :meth:`identity_pool` or :meth:`pool_object`, which take a :class:`Tenant`, a :class:`Kind`, an
+    :class:`ObjectKind` and a :class:`Name`, each already checked, and refuse what the parser
+    refuses."""
 
     org: str
     partition: str
     region: str
-    tenant: str
-    kind: str
-    name: Optional[str] = None
-    object_kind: Optional[str] = None
-    object_id: Optional[str] = None
+    tenant: Tenant
+    kind: Kind
+    name: Optional[Name] = None
+    object_kind: Optional[ObjectKind] = None
+    object_id: Optional[Name] = None
 
     def __post_init__(self) -> None:
-        # Only the canonical form exists: a value built by hand is checked as a text is.
+        # Only the canonical form exists: a value built by hand takes typed parts, and is checked
+        # as a text is.
+        _typed(self.tenant, Tenant, 'the tenant')
+        _typed(self.kind, Kind, 'the kind')
+        for value, expected, what in (
+            (self.name, Name, 'the name'),
+            (self.object_kind, ObjectKind, 'the object kind'),
+            (self.object_id, Name, 'the object id'),
+        ):
+            if value is not None:
+                _typed(value, expected, what)
         _canonical(self, PermguardId.parse, 'an identifier')
 
     @classmethod
@@ -386,11 +551,11 @@ class PermguardId:
         org: str,
         partition: str,
         region: str,
-        tenant: str,
-        kind: str,
-        name: Optional[str],
-        object_kind: Optional[str],
-        object_id: Optional[str],
+        tenant: Tenant,
+        kind: Kind,
+        name: Optional[Name],
+        object_kind: Optional[ObjectKind],
+        object_id: Optional[Name],
     ) -> PermguardId:
         held = object.__new__(cls)
         for key, value in (
@@ -436,47 +601,44 @@ class PermguardId:
         return _reading('the SPIFFE ID of a Permguard ID', text, read)  # type: ignore[return-value]
 
     @classmethod
-    def _of_parts(cls, scope: Scope, tenant: str, kind: str, *after: str) -> PermguardId:
-        """The identifier these parts write, each part checked first, then refused as the parser
-        refuses its text."""
-        if not isinstance(scope, Scope):
-            raise _refused('an identifier', scope, 'shape')
-        parts = [str(part) for part in after]
-        text = SCHEME + '/'.join([scope.org, scope.partition, scope.region, str(tenant), str(kind), *parts])
-
-        def check() -> None:
-            _check(isinstance(tenant, str) and _is_tenant(tenant), 'tenant')
-            _check(kind in KINDS, 'kind')
-            if kind == 'identity-pool' and len(parts) == 3:
-                _check(parts[1] in OBJECT_KINDS, 'object_kind')
-            for part in parts:
-                _name(part)
-
-        _reading('an identifier', text, check)
-        return cls.parse(text)
+    def _of_parts(cls, scope: Scope, tenant: Tenant, kind: Kind, *after: _Text) -> PermguardId:
+        """The identifier these parts write, each of its type, refused as the parser refuses its
+        text: every part is checked already, so only the rules between them can refuse it."""
+        _typed(scope, Scope, 'the scope')
+        _typed(tenant, Tenant, 'the tenant')
+        _typed(kind, Kind, 'the kind')
+        return cls.parse(SCHEME + '/'.join([scope.org, scope.partition, scope.region, tenant, kind, *after]))
 
     @classmethod
-    def singleton(cls, scope: Scope, kind: str) -> PermguardId:
+    def singleton(cls, scope: Scope, kind: Kind) -> PermguardId:
         """The Platform, Authority or Tenant Plane of ``scope``, the tenant ``platform``'s; refused
         for a kind that is an instance."""
-        return cls._of_parts(scope, PLATFORM, kind)
+        return cls._of_parts(scope, Tenant.PLATFORM, kind)
 
     @classmethod
-    def instance(cls, scope: Scope, tenant: str, kind: str, name: str) -> PermguardId:
+    def instance(cls, scope: Scope, tenant: Tenant, kind: Kind, name: Name) -> PermguardId:
         """A Control, Data, Audit or Inventory Plane, a Host or an identity pool of ``tenant``, named
         ``name``; refused for a singleton, for a kind only ``platform`` has under an Account ID, and
         for a Host's name that is not a UUID v7."""
+        _typed(name, Name, 'the name')
         return cls._of_parts(scope, tenant, kind, name)
 
     @classmethod
-    def identity_pool(cls, scope: Scope, tenant: str, pool: str) -> PermguardId:
-        """The identity pool ``pool`` of ``tenant``."""
-        return cls._of_parts(scope, tenant, 'identity-pool', pool)
+    def identity_pool(cls, scope: Scope, tenant: Tenant, pool: Name) -> PermguardId:
+        """The identity pool ``pool`` of ``tenant``: every tenant has pools, so it is never refused."""
+        _typed(pool, Name, 'the pool')
+        return cls._of_parts(scope, tenant, Kind.IDENTITY_POOL, pool)
 
     @classmethod
-    def pool_object(cls, scope: Scope, tenant: str, pool: str, object_kind: str, object_id: str) -> PermguardId:
-        """The object ``object_id`` of kind ``object_kind`` in the pool ``pool`` of ``tenant``."""
-        return cls._of_parts(scope, tenant, 'identity-pool', pool, object_kind, object_id)
+    def pool_object(
+        cls, scope: Scope, tenant: Tenant, pool: Name, object_kind: ObjectKind, object_id: Name
+    ) -> PermguardId:
+        """The object ``object_id`` of kind ``object_kind`` in the pool ``pool`` of ``tenant``: every
+        pool holds every object kind of the grammar, so it is never refused."""
+        _typed(pool, Name, 'the pool')
+        _typed(object_kind, ObjectKind, 'the object kind')
+        _typed(object_id, Name, 'the object id')
+        return cls._of_parts(scope, tenant, Kind.IDENTITY_POOL, pool, object_kind, object_id)
 
     @property
     def scope(self) -> Scope:
@@ -484,9 +646,9 @@ class PermguardId:
         return Scope(self.org, self.partition, self.region)
 
     @property
-    def pool(self) -> Optional[str]:
+    def pool(self) -> Optional[Name]:
         """The pool, only under ``identity-pool``."""
-        return self.name if self.kind == 'identity-pool' else None
+        return self.name if self.kind == Kind.IDENTITY_POOL else None
 
     @property
     def parent(self) -> Optional[PermguardId]:
@@ -530,19 +692,23 @@ def _covers_some(below: List[str]) -> None:
         return
     kind, tail = _kind(below[2], tenant), below[3:]
     if not tail:
-        _check(KINDS[kind] == 'always', 'covers_nothing')
+        _check(_KIND_NAMING[kind] == 'always', 'covers_nothing')
         return
     _check(kind == 'identity-pool' and len(tail) <= 2, 'covers_nothing')
     _name(tail[0])
     if len(tail) == 2:
-        _check(tail[1] in OBJECT_KINDS, 'object_kind')
+        _check(tail[1] in _OBJECT_KINDS, 'object_kind')
 
 
 @dataclass(frozen=True)
 class PermguardIdPrefix:
     """Whole segments ending with ``/``, covering every Permguard ID strictly below them, never part
     of a name: ``…/platform/data-plane/`` covers every Data Plane of ``platform``. A prefix reaches
-    at least the partition, and covers at least one identifier."""
+    at least the partition, and covers at least one identifier.
+
+    Read with :meth:`parse` or made with :meth:`for_scope`, :meth:`for_tenant`,
+    :meth:`for_instances`, :meth:`for_pool` or :meth:`for_pool_objects`, so that its text is never
+    written by hand."""
 
     org: str
     partition: str
@@ -564,38 +730,101 @@ class PermguardIdPrefix:
             segments = _segments(path)
             _check(_is_partition(segments[0]), 'partition')
             _covers_some(segments[1:])
-            held = object.__new__(cls)
-            object.__setattr__(held, 'org', org)
-            object.__setattr__(held, 'partition', segments[0])
-            object.__setattr__(held, 'segments', tuple(segments[1:]))
-            return held
+            return cls._write(org, segments[0], segments[1:])
 
         return _reading('a prefix', text, read)  # type: ignore[return-value]
+
+    @classmethod
+    def _write(cls, org: str, partition: str, segments: List[str]) -> PermguardIdPrefix:
+        """The prefix of segments that hold the rules of the grammar."""
+        held = object.__new__(cls)
+        object.__setattr__(held, 'org', org)
+        object.__setattr__(held, 'partition', partition)
+        object.__setattr__(held, 'segments', tuple(str(segment) for segment in segments))
+        return held
+
+    @classmethod
+    def _below(cls, scope: Scope, *parts: str) -> PermguardIdPrefix:
+        _typed(scope, Scope, 'the scope')
+        return cls._write(scope.org, scope.partition, [scope.region, *parts])
+
+    @classmethod
+    def for_scope(cls, scope: Scope) -> PermguardIdPrefix:
+        """Every identifier created in ``scope``: ``…/{region}/``."""
+        return cls._below(scope)
+
+    @classmethod
+    def for_tenant(cls, scope: Scope, tenant: Tenant) -> PermguardIdPrefix:
+        """Every identifier of ``tenant`` in ``scope``: ``…/{region}/{tenant}/``."""
+        _typed(tenant, Tenant, 'the tenant')
+        return cls._below(scope, tenant)
+
+    @classmethod
+    def for_instances(cls, scope: Scope, tenant: Tenant, kind: Kind) -> PermguardIdPrefix:
+        """Every instance of ``kind`` of ``tenant``: ``…/{tenant}/{kind}/``, such as every Control
+        Plane. Refused ``platform_kind`` for a kind only ``platform`` has under an Account ID, and
+        ``covers_nothing`` for a singleton, below which nothing lies."""
+        _typed(tenant, Tenant, 'the tenant')
+        _typed(kind, Kind, 'the kind')
+        prefix = cls._below(scope, tenant, kind)
+
+        def check() -> None:
+            _check(not kind.platform_only or tenant.is_platform, 'platform_kind')
+            _check(kind.naming == 'always', 'covers_nothing')
+
+        _reading('a prefix', str(prefix), check)
+        return prefix
+
+    @classmethod
+    def for_pool(cls, scope: Scope, tenant: Tenant, pool: Name) -> PermguardIdPrefix:
+        """Every object of the pool ``pool`` of ``tenant``: ``…/identity-pool/{pool}/``."""
+        _typed(tenant, Tenant, 'the tenant')
+        _typed(pool, Name, 'the pool')
+        return cls._below(scope, tenant, Kind.IDENTITY_POOL, pool)
+
+    @classmethod
+    def for_pool_objects(cls, scope: Scope, tenant: Tenant, pool: Name, object_kind: ObjectKind) -> PermguardIdPrefix:
+        """Every object of kind ``object_kind`` of the pool ``pool``:
+        ``…/identity-pool/{pool}/{object-kind}/``."""
+        _typed(tenant, Tenant, 'the tenant')
+        _typed(pool, Name, 'the pool')
+        _typed(object_kind, ObjectKind, 'the object kind')
+        return cls._below(scope, tenant, Kind.IDENTITY_POOL, pool, object_kind)
 
     def _segment(self, at: int) -> Optional[str]:
         return self.segments[at] if len(self.segments) > at else None
 
     @property
     def region(self) -> Optional[str]:
+        """The region, the first segment after the partition, when the prefix reaches it."""
         return self._segment(0)
 
     @property
-    def tenant(self) -> Optional[str]:
+    def tenant(self) -> Optional[Tenant]:
         """The tenant, when the prefix reaches it: ``None`` for a prefix above it, which covers every
         tenant."""
-        return self._segment(1)
+        segment = self._segment(1)
+        return None if segment is None else Tenant._checked(segment)
 
     @property
-    def kind(self) -> Optional[str]:
-        return self._segment(2)
+    def kind(self) -> Optional[Kind]:
+        """The kind every identifier it covers is of, when the prefix reaches it."""
+        segment = self._segment(2)
+        return None if segment is None else Kind._checked(segment)
 
     @property
-    def pool(self) -> Optional[str]:
-        return self._segment(3)
+    def pool(self) -> Optional[Name]:
+        """The pool every identifier it covers lies in, when the prefix reaches it below
+        ``identity-pool/``."""
+        segment = self._segment(3)
+        return None if segment is None or self.kind != Kind.IDENTITY_POOL else Name._checked(segment)
 
     @property
-    def object_kind(self) -> Optional[str]:
-        return self._segment(4)
+    def object_kind(self) -> Optional[ObjectKind]:
+        """The object kind every identifier it covers is of, when the prefix reaches it below
+        ``identity-pool/{pool}/``."""
+        segment = self._segment(4)
+        return None if segment is None or self.kind != Kind.IDENTITY_POOL else ObjectKind._checked(segment)
 
     def covers(self, identifier: PermguardId) -> bool:
         """Whether ``identifier`` lies below this prefix, segment by segment, never part of a name."""
@@ -627,8 +856,8 @@ def _leading_identifier(text: object) -> Tuple[PermguardId, str]:
     _check(len(every) >= 4, 'shape')
     # The tenant is read first, so that a text of the form before Permguard IDs is refused for it.
     _tenant(every[2])
-    _check(every[3] in KINDS, 'kind')
-    own = every[: 4 if KINDS[every[3]] == 'never' else 5]
+    _check(every[3] in _KIND_NAMING, 'kind')
+    own = every[: 4 if _KIND_NAMING[every[3]] == 'never' else 5]
     _check('' not in own, 'empty_segment')
     identifier = _identifier_of(org, own)
     return identifier, (path or '')[len('/'.join(own)) :]
@@ -638,15 +867,21 @@ def _leading_identifier(text: object) -> Tuple[PermguardId, str]:
 class Reference:
     """What a Plane holds, by tenant: ``{plane identifier}/tenants/{tenant}``, then, below a Control
     or Data Plane, ``/profile/native/zones/{zone}``, and below a Control Plane's zone
-    ``/ledgers/{ledger}`` and an optional ``@{ref}``. A reference is never an identifier."""
+    ``/ledgers/{ledger}`` and an optional ``@{ref}``. A reference is never an identifier.
+
+    Read with :meth:`parse`, or made from its parts, the Plane's :class:`PermguardId` and a
+    :class:`Tenant`, then the zone, the ledger and the ref as text; a reference made from its parts
+    is refused as its text would be."""
 
     identifier: PermguardId
-    tenant: str
+    tenant: Tenant
     zone: Optional[str] = None
     ledger: Optional[str] = None
     ref: Optional[str] = None
 
     def __post_init__(self) -> None:
+        _typed(self.identifier, PermguardId, 'the identifier')
+        _typed(self.tenant, Tenant, 'the tenant')
         _canonical(self, Reference.parse, 'a reference')
 
     @classmethod
@@ -661,14 +896,15 @@ class Reference:
         _check(not path.endswith('/'), 'trailing_slash')
         kind = identifier.kind
         _check(
-            kind in ('authority-plane', 'audit-plane', 'inventory-plane', 'control-plane', 'data-plane'), 'not_a_plane'
+            kind in (Kind.AUTHORITY_PLANE, Kind.AUDIT_PLANE, Kind.INVENTORY_PLANE, Kind.CONTROL_PLANE, Kind.DATA_PLANE),
+            'not_a_plane',
         )
         _check(path.startswith('/'), 'shape')
         parts = _segments(path[1:])
         _check(len(parts) >= 2 and parts[0] == TENANTS, 'shape')
         _check(_is_tenant(parts[1]), 'tenant')
         after = parts[2:]
-        holds_zones = kind in ('control-plane', 'data-plane')
+        holds_zones = kind in (Kind.CONTROL_PLANE, Kind.DATA_PLANE)
         zone = ledger = None
         if after:
             # Only a Control or Data Plane holds zones, each under `profile/native`, and only a
@@ -680,14 +916,14 @@ class Reference:
             if len(after) == 4:
                 zone = _catalog(after[3])
             else:
-                _check(kind == 'control-plane' and len(after) == 6 and after[4] == 'ledgers', 'shape')
+                _check(kind == Kind.CONTROL_PLANE and len(after) == 6 and after[4] == 'ledgers', 'shape')
                 zone, ledger = _catalog(after[3]), _catalog(after[5])
         if at:
             _check(ledger is not None, 'shape')
             _check(_is_ref(ref), 'ref_name')
         held = object.__new__(cls)
         object.__setattr__(held, 'identifier', identifier)
-        object.__setattr__(held, 'tenant', parts[1])
+        object.__setattr__(held, 'tenant', Tenant._checked(parts[1]))
         object.__setattr__(held, 'zone', zone)
         object.__setattr__(held, 'ledger', ledger)
         object.__setattr__(held, 'ref', ref if at else None)

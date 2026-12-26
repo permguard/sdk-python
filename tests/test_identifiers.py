@@ -4,7 +4,8 @@
 """The shared vectors of Permguard IDs, prefixes, references, names, SPIFFE IDs, resources and
 selectors, read as the server reads them (D-025, SEC-048, ARCH-010): every accepted text writes back
 unchanged with its parts, every refusal is the vector's code with its reason, a prefix or a selector
-covers exactly what the vector says, and a constructor makes what the parser reads."""
+covers exactly what the vector says, a constructor of an identifier or a prefix makes what the parser
+reads, and a generated name is read as a name and kept as written."""
 
 import json
 from functools import partial
@@ -13,8 +14,20 @@ from typing import Any, Callable, Dict
 
 import pytest
 
-from permguard import Name, PermguardId, PermguardIdPrefix, Reference, Refusal, Resource, Scope, Selector
-from permguard.identifiers import COMMUNITY_OBJECT_KINDS, KINDS, MAX_BYTES, OBJECT_KINDS, TENANT_KINDS
+from permguard import (
+    Kind,
+    Name,
+    ObjectKind,
+    PermguardId,
+    PermguardIdPrefix,
+    Reference,
+    Refusal,
+    Resource,
+    Scope,
+    Selector,
+    Tenant,
+)
+from permguard.identifiers import COMMUNITY_OBJECT_KINDS, HOST_KINDS, KINDS, MAX_BYTES, OBJECT_KINDS, TENANT_KINDS
 
 VECTORS = Path(__file__).resolve().parent.parent / 'contracts' / 'vectors'
 IDENTIFIERS: Dict[str, Any] = json.loads((VECTORS / 'identifiers.json').read_text(encoding='utf-8'))
@@ -25,6 +38,7 @@ PARSERS: Dict[str, Callable[[str], object]] = {
     'references': Reference.parse,
 }
 SCOPE = Scope(**IDENTIFIERS['construction']['scope'])
+PREFIX_SCOPE = Scope(**IDENTIFIERS['prefix_construction']['scope'])
 
 
 def _refused(parse: Callable[[], object]) -> Refusal:
@@ -43,6 +57,17 @@ def test_the_kinds_object_kinds_and_bound_are_the_vectors() -> None:
     assert {entry['kind'] for entry in IDENTIFIERS['kinds'] if not entry['platform_only']} == set(TENANT_KINDS)
     assert list(OBJECT_KINDS) == IDENTIFIERS['object_kinds']
     assert list(COMMUNITY_OBJECT_KINDS) == IDENTIFIERS['community_object_kinds']
+    for entry in IDENTIFIERS['kinds']:
+        kind = Kind.parse(entry['kind'])
+        assert (kind.naming, kind.platform_only) == (entry['naming'], entry['platform_only'])
+        assert kind.named_by_host_id == (kind in HOST_KINDS)
+        assert getattr(Kind, entry['kind'].upper().replace('-', '_')) == kind
+    for text in IDENTIFIERS['object_kinds']:
+        object_kind = ObjectKind.parse(text)
+        assert object_kind.is_served_by_community == (text in IDENTIFIERS['community_object_kinds'])
+        assert getattr(ObjectKind, text.upper().replace('-', '_')) == object_kind
+    assert all(isinstance(kind, Kind) for kind in (*KINDS, *TENANT_KINDS, *HOST_KINDS))
+    assert all(isinstance(object_kind, ObjectKind) for object_kind in OBJECT_KINDS)
 
 
 @pytest.mark.parametrize('entry', IDENTIFIERS['names']['accepted'], ids=_text)
@@ -50,6 +75,14 @@ def test_a_name_reads_in_its_form_and_writes_back(entry: Dict[str, Any]) -> None
     name = Name.parse(entry['text'])
     assert (str(name), name.is_uuid) == (entry['text'], entry['uuid'])
     assert name == entry['text']
+
+
+@pytest.mark.parametrize('entry', IDENTIFIERS['uuid_v7'], ids=_text)
+def test_a_generated_name_is_a_uuid_name_kept_as_written(entry: Dict[str, Any]) -> None:
+    """D-020: a name is generated once, by the server that creates the resource, never by this SDK;
+    the names the generators make read here as names, UUIDs, and write back unchanged."""
+    name = Name.parse(entry['text'])
+    assert (str(name), name.is_uuid) == (entry['text'], True)
 
 
 @pytest.mark.parametrize('entry', IDENTIFIERS['names']['refused'], ids=lambda entry: entry['why'])
@@ -67,7 +100,18 @@ def test_an_identifier_reads_as_its_parts_and_writes_back(entry: Dict[str, Any])
     assert str(identifier) == entry['text']
     assert identifier.scope == Scope(entry['org'], entry['partition'], entry['region'])
     held = ('org', 'partition', 'region', 'tenant', 'kind', 'name', 'object_kind', 'object_id')
-    assert PermguardId(**{key: entry[key] for key in held}) == identifier
+    typed: Dict[str, Callable[[str], Any]] = {
+        'tenant': Tenant.parse,
+        'kind': Kind.parse,
+        'name': Name.parse,
+        'object_kind': ObjectKind.parse,
+        'object_id': Name.parse,
+    }
+    parts = {key: typed[key](entry[key]) if key in typed and entry[key] is not None else entry[key] for key in held}
+    assert PermguardId(**parts) == identifier
+    assert (type(identifier.tenant), type(identifier.kind)) == (Tenant, Kind)
+    for key, expected in (('name', Name), ('pool', Name), ('object_kind', ObjectKind), ('object_id', Name)):
+        assert getattr(identifier, key) is None or type(getattr(identifier, key)) is expected, key
     # The SPIFFE ID, both ways.
     assert identifier.to_spiffe() == entry['spiffe']
     assert PermguardId.from_spiffe(entry['spiffe']) == identifier
@@ -109,6 +153,9 @@ def test_a_prefix_covers_segment_by_segment(entry: Dict[str, Any]) -> None:
     )
     parts = [prefix.region, prefix.tenant, prefix.kind, prefix.pool, prefix.object_kind]
     assert [part for part in parts if part is not None] == entry['segments']
+    # Each accessor answers in its type, and nothing where the prefix stops before it.
+    for part, expected in zip(parts, (str, Tenant, Kind, Name, ObjectKind)):
+        assert part is None or isinstance(part, expected)
     assert str(prefix) == entry['text']
     assert PermguardIdPrefix(entry['org'], entry['partition'], tuple(entry['segments'])) == prefix
     for covered in entry['covers']:
@@ -129,22 +176,31 @@ def test_a_reference_reads_in_the_native_form_and_writes_back(entry: Dict[str, A
     )
     assert str(reference) == entry['text']
     assert (
-        Reference(PermguardId.parse(entry['identifier']), entry['tenant'], entry['zone'], entry['ledger'], entry['ref'])
+        Reference(
+            PermguardId.parse(entry['identifier']),
+            Tenant.parse(entry['tenant']),
+            entry['zone'],
+            entry['ledger'],
+            entry['ref'],
+        )
         == reference
     )
+    assert type(reference.tenant) is Tenant
 
 
 def _construct(entry: Dict[str, Any]) -> PermguardId:
-    tenant = entry.get('tenant', 'platform')
+    tenant = Tenant.parse(entry.get('tenant', 'platform'))
     constructor = entry['constructor']
     if constructor == 'singleton':
-        return PermguardId.singleton(SCOPE, entry['kind'])
+        return PermguardId.singleton(SCOPE, Kind.parse(entry['kind']))
     if constructor == 'instance':
-        return PermguardId.instance(SCOPE, tenant, entry['kind'], entry['name'])
+        return PermguardId.instance(SCOPE, tenant, Kind.parse(entry['kind']), Name.parse(entry['name']))
     if constructor == 'identity_pool':
         return PermguardId.identity_pool(SCOPE, tenant, Name.parse(entry['pool']))
     assert constructor == 'pool_object', constructor
-    return PermguardId.pool_object(SCOPE, tenant, entry['pool'], entry['object_kind'], Name.parse(entry['id']))
+    return PermguardId.pool_object(
+        SCOPE, tenant, Name.parse(entry['pool']), ObjectKind.parse(entry['object_kind']), Name.parse(entry['id'])
+    )
 
 
 @pytest.mark.parametrize('entry', IDENTIFIERS['construction']['accepted'], ids=_text)
@@ -160,16 +216,70 @@ def test_a_constructor_refuses_what_the_parser_refuses(entry: Dict[str, Any]) ->
     assert (refusal.error_class, refusal.code, refusal.reason) == ('validation', entry['code'], entry['reason'])
 
 
-def test_a_constructor_refuses_a_part_of_no_spelling() -> None:
-    """A part given as text is read in its one spelling before the identifier is written: a name
-    that holds `/` never makes another identifier."""
-    assert _refused(lambda: PermguardId.identity_pool(SCOPE, 'platform', 'default/identity/mario')).reason == 'name'
-    assert _refused(lambda: PermguardId.instance(SCOPE, 'application', 'data-plane', 'default')).reason == 'tenant'
-    assert _refused(lambda: PermguardId.instance(SCOPE, 'platform', 'database', 'default')).reason == 'kind'
-    assert (
-        _refused(lambda: PermguardId.pool_object(SCOPE, 'platform', 'default', 'client', 'ci')).reason == 'object_kind'
-    )
+def test_a_part_is_read_in_its_spelling_before_a_constructor_takes_it() -> None:
+    """Every constructor takes a Tenant, a Kind, an ObjectKind and a Name, each read in its one
+    spelling first: a name that holds `/` never makes another identifier, and a text that was never
+    read is refused by type, never written."""
+    for parse, text, reason in (
+        (Name.parse, 'default/identity/mario', 'name'),
+        (Tenant.parse, 'application', 'tenant'),
+        (Tenant.parse, '0048293746102938', 'tenant'),
+        (Kind.parse, 'database', 'kind'),
+        (ObjectKind.parse, 'client', 'object_kind'),
+    ):
+        refusal = _refused(partial(parse, text))
+        assert (refusal.error_class, refusal.code, refusal.reason) == ('validation', 'invalid_argument', reason), text
     assert _refused(lambda: Scope('acme.com', 'Global', 'eu-west-1')).reason == 'partition'
+    platform, pool = Tenant.PLATFORM, Name.parse('default')
+    authority = PermguardId.parse('permguard://acme.com/global/eu-west-1/platform/authority-plane')
+    for build in (
+        lambda: PermguardId.singleton(SCOPE, 'authority-plane'),  # type: ignore[arg-type]
+        lambda: PermguardId.instance(SCOPE, 'platform', Kind.DATA_PLANE, Name.parse('billing')),  # type: ignore[arg-type]
+        lambda: PermguardId.instance(SCOPE, platform, Kind.DATA_PLANE, 'billing'),  # type: ignore[arg-type]
+        lambda: PermguardId.identity_pool(SCOPE, platform, 'default'),  # type: ignore[arg-type]
+        lambda: PermguardId.pool_object(SCOPE, platform, pool, 'workload', Name.parse('ci')),  # type: ignore[arg-type]
+        lambda: PermguardIdPrefix.for_tenant(SCOPE, 'platform'),  # type: ignore[arg-type]
+        lambda: PermguardIdPrefix.for_instances(SCOPE, platform, 'control-plane'),  # type: ignore[arg-type]
+        lambda: PermguardIdPrefix.for_pool(SCOPE, platform, 'default'),  # type: ignore[arg-type]
+        lambda: PermguardIdPrefix.for_pool_objects(SCOPE, platform, pool, 'workload'),  # type: ignore[arg-type]
+        lambda: Reference(authority, 'platform'),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(TypeError):
+            build()
+
+
+def _construct_prefix(entry: Dict[str, Any]) -> PermguardIdPrefix:
+    constructor = entry['constructor']
+    if constructor == 'for_scope':
+        return PermguardIdPrefix.for_scope(PREFIX_SCOPE)
+    tenant = Tenant.parse(entry['tenant'])
+    if constructor == 'for_tenant':
+        return PermguardIdPrefix.for_tenant(PREFIX_SCOPE, tenant)
+    if constructor == 'for_instances':
+        return PermguardIdPrefix.for_instances(PREFIX_SCOPE, tenant, Kind.parse(entry['kind']))
+    pool = Name.parse(entry['pool'])
+    if constructor == 'for_pool':
+        return PermguardIdPrefix.for_pool(PREFIX_SCOPE, tenant, pool)
+    assert constructor == 'for_pool_objects', constructor
+    return PermguardIdPrefix.for_pool_objects(PREFIX_SCOPE, tenant, pool, ObjectKind.parse(entry['object_kind']))
+
+
+@pytest.mark.parametrize('entry', IDENTIFIERS['prefix_construction']['accepted'], ids=_text)
+def test_a_prefix_constructor_makes_what_the_parser_reads(entry: Dict[str, Any]) -> None:
+    made = _construct_prefix(entry)
+    assert str(made) == entry['text']
+    assert PermguardIdPrefix.parse(entry['text']) == made
+    # Its accessors answer the parts it was made of, and nothing below them.
+    kind = entry.get('kind', 'identity-pool' if 'pool' in entry else None)
+    expected = (PREFIX_SCOPE.region, entry.get('tenant'), kind)
+    assert (made.region, made.tenant, made.kind) == expected
+    assert (made.pool, made.object_kind) == (entry.get('pool'), entry.get('object_kind'))
+
+
+@pytest.mark.parametrize('entry', IDENTIFIERS['prefix_construction']['refused'], ids=lambda entry: entry['why'])
+def test_a_prefix_constructor_refuses_what_the_crate_refuses(entry: Dict[str, Any]) -> None:
+    refusal = _refused(lambda: _construct_prefix(entry))
+    assert (refusal.error_class, refusal.code, refusal.reason) == ('validation', entry['code'], entry['reason'])
 
 
 @pytest.mark.parametrize('entry', SELECTORS['resources']['accepted'], ids=_text)
@@ -225,10 +335,11 @@ def test_a_value_built_by_hand_is_its_canonical_form_or_refused() -> None:
     zone = Resource('control', 'platform', 'delivery')
     assert str(zone) == 'plane/control/tenant/platform/profile/native/zone/delivery'
     assert not hasattr(zone, 'profile')
+    platform, billing = Tenant.PLATFORM, Name.parse('billing')
     for build, reason in (
-        (lambda: PermguardId('acme.com', 'global', 'eu-west-1', 'platform', 'data-plane'), 'name_required'),
-        (lambda: PermguardId('ACME.com', 'global', 'eu-west-1', 'platform', 'control-plane', 'billing'), 'org'),
-        (lambda: PermguardId('acme.com', 'global', 'eu-west-1', 'platform', 'data-plane', 'a/b'), 'shape'),
+        (lambda: PermguardId('acme.com', 'global', 'eu-west-1', platform, Kind.DATA_PLANE), 'name_required'),
+        (lambda: PermguardId('ACME.com', 'global', 'eu-west-1', platform, Kind.CONTROL_PLANE, billing), 'org'),
+        (lambda: PermguardId('acme.com', 'global', 'EU-west-1', platform, Kind.DATA_PLANE, billing), 'segment'),
         (lambda: Resource('authority', 'platform', 'delivery'), None),
         (lambda: Resource(None, 'platform'), None),
         (
