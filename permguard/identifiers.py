@@ -870,8 +870,10 @@ class Reference:
     ``/ledgers/{ledger}`` and an optional ``@{ref}``. A reference is never an identifier.
 
     Read with :meth:`parse`, or made from its parts, the Plane's :class:`PermguardId` and a
-    :class:`Tenant`, then the zone, the ledger and the ref as text; a reference made from its parts
-    is refused as its text would be."""
+    :class:`Tenant`, then the zone, the ledger and the ref as text. A reference made from its parts
+    is refused as its text would be, and a part that would carry another, a zone holding
+    ``/ledgers/…`` or a ledger holding ``@…``, is refused ``catalog_name``, a ref ``ref_name``: each
+    part is read back from the text and must be the one given."""
 
     identifier: PermguardId
     tenant: Tenant
@@ -882,7 +884,23 @@ class Reference:
     def __post_init__(self) -> None:
         _typed(self.identifier, PermguardId, 'the identifier')
         _typed(self.tenant, Tenant, 'the tenant')
-        _canonical(self, Reference.parse, 'a reference')
+        text = str(self)
+
+        def read() -> None:
+            # Each part in its own spelling first, so that no part writes another into the text.
+            for part in (self.zone, self.ledger):
+                if part is not None:
+                    _check(isinstance(part, str), 'catalog_name')
+                    _catalog(part)
+            if self.ref is not None:
+                _check(isinstance(self.ref, str) and _is_ref(self.ref), 'ref_name')
+            # Then the text read back: every part is the one given, never split into two.
+            held = Reference._parse(text)
+            _check((held.zone, held.ledger) == (self.zone, self.ledger), 'catalog_name')
+            _check(held.ref == self.ref, 'ref_name')
+            _check(held == self, 'shape')
+
+        _reading('a reference', text, read)
 
     @classmethod
     def parse(cls, text: str) -> Reference:

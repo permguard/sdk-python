@@ -188,6 +188,21 @@ def test_a_reference_reads_in_the_native_form_and_writes_back(entry: Dict[str, A
     assert type(reference.tenant) is Tenant
 
 
+def test_a_reference_part_never_carries_another() -> None:
+    """A part given to a Reference is read back from the text it writes: a zone holding a ledger and
+    a ledger holding a ref are refused for their own spelling, never split into two parts."""
+    control = PermguardId.parse('permguard://acme.com/global/eu-west-1/platform/control-plane/billing')
+    platform = Tenant.PLATFORM
+    for zone, ledger, ref, reason in (
+        ('delivery/ledgers/x', None, None, 'catalog_name'),
+        ('delivery', 'x@main', None, 'catalog_name'),
+        ('delivery', 'release', 'main@other', 'ref_name'),
+        ('delivery', None, 'main', 'shape'),
+    ):
+        refusal = _refused(partial(Reference, control, platform, zone, ledger, ref))
+        assert (refusal.error_class, refusal.code, refusal.reason) == ('validation', 'invalid_argument', reason), zone
+
+
 def _construct(entry: Dict[str, Any]) -> PermguardId:
     tenant = Tenant.parse(entry.get('tenant', 'platform'))
     constructor = entry['constructor']
